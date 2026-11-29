@@ -10,6 +10,7 @@ FILES_DIR="$REPO_DIR/provision/files"
 source "$REPO_DIR/provision/lib/common.sh"
 
 declare -gA ENV=()
+# shellcheck disable=SC2034  # läses av step_summary (uppgift 7)
 NEEDS_REBOOT=0
 
 # Steg 1: förkontroll.
