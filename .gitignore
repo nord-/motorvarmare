@@ -1,0 +1,15 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.vs/
+.vscode/
+.idea/
+
+# .NET
+bin/
+obj/
+*.user
+
+# Hemligheter
+.env
+*.local.json
