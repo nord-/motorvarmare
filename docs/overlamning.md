@@ -45,7 +45,7 @@ Styra motorvärmare (klassiska blockvärmare, resistiv last under 2 500 W per pl
 | TP-Link EAP110-Outdoor (passiv PoE-injektor ingår) | 1 | 686,00 |
 | deleyCON 1,5 m CAT 8.1 utomhuskabel | 2 | 182,58 |
 | DIGITUS Cat 6, 1 m (CCA – inte för PoE) | 2 | 20,00 |
-| Shelly Outdoor Plug S Gen3 (2-pack) | 1 | 539,99 |
+| Shelly Outdoor Plug S Gen3 (2-pack) | 2 | 539,99 |
 | db-tronic Raspberry Pi 4 1 GB Starter Kit | 1 | 899,99 |
 | Lexar 633x microSDXC 64 GB | 1 | 115,00 |
 
@@ -62,7 +62,7 @@ Pi 4 (klubbhuset) ──Ethernet── 4G-router (TP-Link Archer MR200 v4)
                                                             │
                                                      EAP110-Outdoor (AP, insida väggen)
                                                             │ WiFi, ca 20 m
-                                                     2 × Shelly-pluggar → motorvärmare
+                                                     4 × Shelly-pluggar → motorvärmare
 ```
 
 | Enhet | Läge | Konfiguration |
@@ -124,7 +124,7 @@ Plattform/språk för tjänsterna är inte bestämt. Rickard är .NET-utvecklare
 ## Öppna frågor
 
 - MyWeblog-API:t är inte undersökt: autentisering, format på bokningar, hur flygplan identifieras.
-- Koppling plugg ↔ flygplan (två pluggar – vilket flygplan har vilken?).
+- Koppling plugg ↔ flygplan (fyra pluggar – vilket flygplan har vilken?). Antalet pluggar ska vara konfigurationsstyrt, inte hårdkodat.
 - Val av språk/ramverk för tjänsterna.
 - Vilka som ska ha inloggning till styrsidan, och hur konton hanteras.
 - Notiskanal vid fel (e-post, push, annat).
