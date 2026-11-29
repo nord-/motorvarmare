@@ -37,3 +37,13 @@ PROVISION="$BATS_TEST_DIRNAME/../../provision/provision.sh"
   [[ "$output" != *"-P"* ]]
   rm -rf "$dir"
 }
+
+@test "step_summary städar klientkonfigen och returnerar 1 vid FEL" {
+  d=$(mktemp -d)
+  run bash -c 'source "$1"; mqtt_client_env() { echo "$2"; }
+    check() { CHECK_FAILURES=$((CHECK_FAILURES + 1)); }
+    ENV[MQTT_APP_PASSWORD]=x; step_summary' _ "$PROVISION" "$d"
+  [ "$status" -eq 1 ]
+  [ ! -d "$d" ]
+  rm -rf "$d"
+}

@@ -62,3 +62,39 @@ parse() {
   parse --remove 192.168.1.50/24
   [ "$status" -ne 0 ]
 }
+
+# Kör kod i set-static-ip.sh mot en temporär netplan-katalog och en stubbad netplan.
+npdo() {
+  mkdir -p "$BATS_TEST_TMPDIR/np" "$BATS_TEST_TMPDIR/bin"
+  printf '#!/bin/sh\nexit 0\n' > "$BATS_TEST_TMPDIR/bin/netplan"
+  chmod +x "$BATS_TEST_TMPDIR/bin/netplan"
+  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" NETPLAN_DIR="$BATS_TEST_TMPDIR/np" \
+    bash -c 'source "$1"; shift; eval "$1"' _ "$SCRIPT" "$1"
+}
+
+@test "stash_stable flyttar undan den stabila filen" {
+  NP="$BATS_TEST_TMPDIR/np"; mkdir -p "$NP"
+  echo A > "$NP/90-motorvarmare-static.yaml"
+  npdo "stash_stable '$BATS_TEST_TMPDIR/bak'"
+  [ "$status" -eq 0 ]
+  [ ! -e "$NP/90-motorvarmare-static.yaml" ]
+  [ "$(cat "$BATS_TEST_TMPDIR/bak")" = "A" ]
+}
+
+@test "rollback återställer tidigare stabil konfig och tar bort kandidater" {
+  NP="$BATS_TEST_TMPDIR/np"; mkdir -p "$NP"
+  echo A > "$BATS_TEST_TMPDIR/bak"
+  echo B > "$NP/90-motorvarmare-static.20261129.yaml"
+  npdo "rollback '$BATS_TEST_TMPDIR/bak'"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$NP/90-motorvarmare-static.yaml")" = "A" ]
+  [ ! -e "$NP/90-motorvarmare-static.20261129.yaml" ]
+}
+
+@test "rollback utan tidigare konfig lämnar inga filer kvar" {
+  NP="$BATS_TEST_TMPDIR/np"; mkdir -p "$NP"
+  echo B > "$NP/90-motorvarmare-static.20261129.yaml"
+  npdo "rollback '$BATS_TEST_TMPDIR/finns-inte'"
+  [ "$status" -eq 0 ]
+  [ -z "$(ls "$NP")" ]
+}
