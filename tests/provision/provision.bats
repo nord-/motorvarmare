@@ -47,3 +47,12 @@ PROVISION="$BATS_TEST_DIRNAME/../../provision/provision.sh"
   [ ! -d "$d" ]
   rm -rf "$d"
 }
+
+@test "log2ram_size_ok tål blanksteg runt findmnts värde (' 128M')" {
+  run bash -c 'source "$1"; log2ram_size_ok " 128M"' _ "$PROVISION"
+  [ "$status" -eq 0 ]
+  run bash -c 'source "$1"; log2ram_size_ok "128M"' _ "$PROVISION"
+  [ "$status" -eq 0 ]
+  run bash -c 'source "$1"; log2ram_size_ok " 40M"' _ "$PROVISION"
+  [ "$status" -eq 1 ]
+}
