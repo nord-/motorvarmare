@@ -5,11 +5,14 @@ Thumbs.db
 .vscode/
 .idea/
 
-# .NET
-bin/
-obj/
-*.user
+# Python
+.venv/
+__pycache__/
 
 # Hemligheter
 .env
 *.local.json
+provision/provision.env
+
+# Verktygsarbetsytor (checkas aldrig in)
+.superpowers/
