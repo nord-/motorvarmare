@@ -64,7 +64,6 @@ step_logging() {
       journalctl --vacuum-size=40M
     fi
     log_warn "log2ram är inte aktiv än; omstart krävs"
-    # shellcheck disable=SC2034  # läses av step_summary (uppgift 7)
     NEEDS_REBOOT=1
   fi
 }
@@ -193,8 +192,115 @@ step_ssh() {
   fi
 }
 
+# mqtt_client_env USER PASS: skapar en privat katalog med klientkonfig så att lösenordet
+# inte syns i processlistan. Klienterna läser den via XDG_CONFIG_HOME=<katalog>.
+# Skriver katalogens sökväg på stdout.
+mqtt_client_env() {
+  local user=$1 pass=$2 dir client
+  dir=$(umask 077 && mktemp -d)
+  chmod 700 "$dir"
+  for client in mosquitto_pub mosquitto_sub; do
+    (umask 077 && printf -- '-u %s
+-P %s
+' "$user" "$pass" > "$dir/$client")
+  done
+  echo "$dir"
+}
+
+# --- Kontroller för sammanfattningen (steg 10) ---
+
+_mosquitto_listens() {
+  local sockets
+  systemctl is-active --quiet mosquitto || return 1
+  sockets=$(ss -ltn)
+  [[ $sockets == *"0.0.0.0:1883"* ]]
+}
+
+# _mqtt_pubsub_works CFGDIR: publicerar och prenumererar med kontot motorvarmare.
+_mqtt_pubsub_works() {
+  local cfg=$1 out pid got
+  out=$(mktemp)
+  XDG_CONFIG_HOME=$cfg mosquitto_sub -t motorvarmare/provision-test -C 1 -W 5 > "$out" &
+  pid=$!
+  sleep 1
+  XDG_CONFIG_HOME=$cfg mosquitto_pub -t motorvarmare/provision-test -m ok || true
+  wait "$pid" || true
+  got=$(< "$out")
+  rm -f "$out"
+  [[ $got == ok ]]
+}
+
+_mqtt_anonymous_denied() {
+  ! XDG_CONFIG_HOME=/nonexistent mosquitto_pub -t motorvarmare/provision-test -m anon
+}
+
+_mosquitto_no_open_log() {
+  local pid fds
+  pid=$(pidof -s mosquitto) || return 1
+  fds=$(ls -l "/proc/$pid/fd")
+  [[ $fds != *"/var/log/mosquitto"* ]]
+}
+
+_tailscale_auto_update() {
+  local prefs
+  prefs=$(tailscale debug prefs | tr -d ' 
+')
+  [[ $prefs == *'"Apply":true'* ]]
+}
+
+_log2ram_mounted() { [[ $(findmnt -n -o SOURCE /var/log) == log2ram ]]; }
+_log2ram_size() { [[ $(findmnt -n -o SIZE /var/log) == 128M ]]; }
+
+_journald_ok() {
+  local cfg
+  [[ -d /var/log/journal ]] || return 1
+  cfg=$(systemd-analyze cat-config systemd/journald.conf)
+  [[ $(grep -E '^Storage=' <<< "$cfg" | tail -n 1) == "Storage=persistent" ]]     && [[ $(grep -E '^SystemMaxUse=' <<< "$cfg" | tail -n 1) == "SystemMaxUse=50M" ]]
+}
+
+_tmp_is_tmpfs() { [[ $(findmnt -n -o FSTYPE /tmp) == tmpfs ]]; }
+_clock_synced() { [[ $(timedatectl show -p NTPSynchronized --value) == yes ]]; }
+
+_apt_periodic_ok() {
+  local cfg
+  cfg=$(apt-config dump)
+  [[ $cfg == *'APT::Periodic::Unattended-Upgrade "1"'* ]]     && [[ $cfg == *'Raspberry Pi Foundation'* ]]     && [[ $cfg == *'Automatic-Reboot-Time "22:00"'* ]]
+}
+
+# Steg 10: sammanfattning. Varje kontroll ger OK/FEL; FEL ger felkod i slutet.
 step_summary() {
-  return 0
+  local cfg
+  CHECK_FAILURES=0
+  cfg=$(mqtt_client_env motorvarmare "${ENV[MQTT_APP_PASSWORD]}")
+  # shellcheck disable=SC2064  # cfg ska expanderas när trappen sätts inte; se nedan
+  trap 'rm -rf "$cfg"; trap - RETURN' RETURN
+
+  echo
+  echo "== Sammanfattning =="
+  check "Mosquitto aktiv och lyssnar på 0.0.0.0:1883"     "sudo systemctl status mosquitto; journalctl -u mosquitto -n 30" -- _mosquitto_listens
+  check "Publicera/prenumerera med kontot motorvarmare"     "kontrollera lösenord i provision.env och /etc/mosquitto/passwd" -- _mqtt_pubsub_works "$cfg"
+  check "Anonym anslutning nekas"     "kontrollera allow_anonymous false i /etc/mosquitto/conf.d/motorvarmare.conf" -- _mqtt_anonymous_denied
+  check "Mosquitto har ingen öppen loggfil"     "sudo systemctl restart mosquitto && sudo rm -f /var/log/mosquitto/mosquitto.log*" -- _mosquitto_no_open_log
+  check "Tailscale inloggat (har IPv4-adress)"     "sudo tailscale up" -- tailscale ip -4
+  check "Tailscale automatisk uppdatering på"     "sudo tailscale set --auto-update" -- _tailscale_auto_update
+  check "log2ram monterad på /var/log"     "starta om (sudo reboot) och kör skriptet igen" -- _log2ram_mounted
+  check "log2ram storlek 128M"     "starta om (sudo reboot) och kör skriptet igen" -- _log2ram_size
+  check "journald: persistent lagring, tak 50M"     "kontrollera /etc/systemd/journald.conf.d/90-motorvarmare.conf och starta om systemd-journald" -- _journald_ok
+  check "/tmp är tmpfs"     "sudo systemctl enable --now tmp.mount" -- _tmp_is_tmpfs
+  check "Klockan synkad"     "kontrollera nätverk och systemd-timesyncd (timedatectl status)" -- _clock_synced
+  check "systemd-time-wait-sync aktiverad"     "sudo systemctl enable systemd-time-wait-sync.service" -- systemctl is-enabled systemd-time-wait-sync
+  check "Automatiska uppdateringar konfigurerade"     "kontrollera /etc/apt/apt.conf.d/52motorvarmare-upgrades" -- _apt_periodic_ok
+  check "apt-timers aktiva"     "sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer" -- systemctl is-active apt-daily.timer apt-daily-upgrade.timer
+
+  echo
+  echo "SSH: $(sshd -T 2> /dev/null | grep -i '^passwordauthentication' || echo 'okänt')"
+  echo "Tailscale-adress: $(tailscale ip -4 2> /dev/null | head -n 1 || true)"
+  echo "LAN (använd som MQTT-server i pluggarna): $(ip -4 -o addr show eth0 2> /dev/null | awk '{print $4}' || true)"
+  if ((NEEDS_REBOOT)); then
+    echo "OBS: Pi:n behöver startas om (sudo reboot); kör sedan skriptet igen."
+  fi
+
+  checks_result
 }
 
 main() {

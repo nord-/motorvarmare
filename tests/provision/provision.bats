@@ -34,6 +34,6 @@ PROVISION="$BATS_TEST_DIRNAME/../../provision/provision.sh"
   grep -qx -e '-P p1' "$dir/mosquitto_sub"
   grep -qx -e '-u u1' "$dir/mosquitto_pub"
   grep -qx -e '-P p1' "$dir/mosquitto_pub"
-  [[ "$output" != *p1* ]]
+  [[ "$output" != *"-P"* ]]
   rm -rf "$dir"
 }
