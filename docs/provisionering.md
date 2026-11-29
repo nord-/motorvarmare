@@ -55,7 +55,7 @@ Per plugg, via pluggens webbgränssnitt. Fältnamnen är kontrollerade mot Shell
    - `initial_state`: `off` (av efter strömavbrott)
    - `auto_off`: `true`
    - `auto_off_delay`: `28800` (8 h som hårt tak)
-6. Notera pluggens device-id (MQTT-klient-id och topic-prefix; används för koppling plugg ↔ flygplan i appen).
+6. Notera pluggens **topic-prefix** (fältet `topic_prefix`; standard är device-id men kan vara ändrat, t.ex. `shellyflyg1-e4b063d7c074`). Det är prefixet som används i alla MQTT-topics och som kopplar plugg ↔ flygplan i appen. Device-id syns som `src` i RPC-svar och kan skilja sig.
 
 Verifiera på Pi:n (lösenordet läses från en options-fil så att det inte syns i processlistan):
 
@@ -65,7 +65,13 @@ printf -- '-u motorvarmare\n-P %s\n' '<MQTT_APP_PASSWORD>' > ~/.config/mosquitto
 mosquitto_sub -t '#' -v
 ```
 
-Pluggen ska visa `<device-id>/status/switch:0`. Ta bort `~/.config/mosquitto_sub` efteråt.
+Pluggen ska visa `<prefix>/online true`. `status_ntf` skickar bara vid ändring, så be om status direkt (skrivskyddat) för att se `<prefix>/status/switch:0`:
+
+```bash
+mosquitto_pub -u motorvarmare -P '<MQTT_APP_PASSWORD>' -t '<prefix>/command/switch:0' -m status_update
+```
+
+(Lösenordet syns då i processlistan en kort stund; använd bara på Pi:n vid provkörning.) RPC fungerar likadant: publicera `{"id":1,"src":"provtest","method":"Switch.GetStatus","params":{"id":0}}` på `<prefix>/rpc` och lyssna på `provtest/rpc`. Verifierat 2026-11-29 mot en Outdoor Plug S Gen3. Efter omstart är `output` false (`initial_state: off`). Ta bort `~/.config/mosquitto_sub` efteråt.
 
 **Öppet testfall för app-fasen:** pluggens status visar en enda timer. Ett `toggle_after` ersätter därför troligen `auto_off`-timern, så att 8 h-taket inte gäller medan ett `toggle_after` är aktivt. Det testas innan schemaläggaren byggs.
 
