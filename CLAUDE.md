@@ -10,7 +10,14 @@ Bokningsstyrd motorvärmarstyrning för Trollhättans Flygklubbs hangar. En bokn
 
 Appen skrivs i **Python** (beslutat; överlämningen listar språket som öppen fråga). Fyra Shelly-pluggar, men antalet ska vara konfigurationsstyrt.
 
-Status: under uppstart, ingen kod ännu. Arbetsordning: Pi-provisionering först (spec: `docs/superpowers/specs/2026-11-29-pi-provisionering-design.md`), därefter applikationen (bokningspollning, schemaläggare, MQTT-styrning, webbapp). Bygg-/testkommandon läggs till här när de finns.
+Status: provisioneringen av Pi:n är klar och körd på riktig hårdvara (`provision/`, checklista i `docs/provisionering.md`). Kvar där: första provet av `set-static-ip.sh` på plats i klubben (overifierat mot riktig netplan/NetworkManager). Nästa steg är applikationen (bokningspollning, schemaläggare, MQTT-styrning, webbapp), som specas och planeras först.
+
+## Bygg och test
+
+- Skripten är Bash (`provision/provision.sh`, `provision/set-static-ip.sh`, bibliotek i `provision/lib/`). Enhetstester med bats ligger i `tests/provision/*.bats`.
+- Utvecklingsmaskinen är Windows utan WSL/Docker, så **bats och shellcheck körs i CI** (`.github/workflows/provision-ci.yml`: `shellcheck -x -P SCRIPTDIR`, körbit 100755 på `provision/*.sh`, `bats tests/provision`). Verifiera med `git push` följt av `gh run list` och `gh run watch <id> --exit-status`.
+- Skript som körs direkt ska checkas in som körbara: `git update-index --chmod=+x <fil>`.
+- Python-appen är inte påbörjad; testkommandon läggs till här när den finns.
 
 ## Arkitektoniska begränsningar som inte syns i koden
 
