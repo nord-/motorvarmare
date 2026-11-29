@@ -272,7 +272,6 @@ step_summary() {
   local cfg
   CHECK_FAILURES=0
   cfg=$(mqtt_client_env motorvarmare "${ENV[MQTT_APP_PASSWORD]}")
-  # shellcheck disable=SC2064  # cfg ska expanderas när trappen sätts inte; se nedan
   trap 'rm -rf "$cfg"; trap - RETURN' RETURN
 
   echo
