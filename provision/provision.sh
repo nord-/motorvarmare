@@ -250,7 +250,12 @@ _tailscale_auto_update() {
 }
 
 _log2ram_mounted() { [[ $(findmnt -n -o SOURCE /var/log) == log2ram ]]; }
-_log2ram_size() { [[ $(findmnt -n -o SIZE /var/log) == 128M ]]; }
+# log2ram_size_ok VÄRDE: findmnt fyller ut SIZE med blanksteg (" 128M"); jämför utan dem.
+log2ram_size_ok() {
+  local size=${1//[[:space:]]/}
+  [[ $size == 128M ]]
+}
+_log2ram_size() { log2ram_size_ok "$(findmnt -n -o SIZE /var/log)"; }
 
 _journald_ok() {
   local cfg
@@ -294,7 +299,7 @@ step_summary() {
   echo
   echo "SSH: $(sshd -T 2> /dev/null | grep -i '^passwordauthentication' || echo 'okänt')"
   echo "Tailscale-adress: $(tailscale ip -4 2> /dev/null | head -n 1 || true)"
-  echo "LAN (använd som MQTT-server i pluggarna): $(ip -4 -o addr show eth0 2> /dev/null | awk '{print $4}' || true)"
+  echo "LAN (använd som MQTT-server i pluggarna): $(ip -4 -o addr show scope global 2> /dev/null | awk '$2 != "tailscale0" {printf "%s=%s ", $2, $4}' || true)"
   if ((NEEDS_REBOOT)); then
     echo "OBS: Pi:n behöver startas om (sudo reboot); kör sedan skriptet igen."
   fi
