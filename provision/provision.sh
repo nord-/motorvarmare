@@ -34,6 +34,7 @@ step_precheck() {
 step_packages() {
   log_info "Installerar paket"
   export DEBIAN_FRONTEND=noninteractive
+  dpkg --configure -a
   apt-get update
   apt-get install -y mosquitto mosquitto-clients unattended-upgrades log2ram rsync
 }
@@ -272,7 +273,6 @@ step_summary() {
   local cfg
   CHECK_FAILURES=0
   cfg=$(mqtt_client_env motorvarmare "${ENV[MQTT_APP_PASSWORD]}")
-  trap 'rm -rf "$cfg"; trap - RETURN' RETURN
 
   echo
   echo "== Sammanfattning =="
@@ -299,7 +299,11 @@ step_summary() {
     echo "OBS: Pi:n behöver startas om (sudo reboot); kör sedan skriptet igen."
   fi
 
-  checks_result
+  # Städa före retur: errexit får inte hoppa över borttagningen av klientkonfigen.
+  local rc=0
+  checks_result || rc=$?
+  rm -rf "$cfg"
+  return "$rc"
 }
 
 main() {

@@ -11,7 +11,7 @@ source "$SCRIPT_DIR/lib/common.sh"
 # shellcheck source=lib/netplan.sh
 source "$SCRIPT_DIR/lib/netplan.sh"
 
-NETPLAN_DIR=/etc/netplan
+NETPLAN_DIR=${NETPLAN_DIR:-/etc/netplan}
 NETPLAN_STABLE="$NETPLAN_DIR/90-motorvarmare-static.yaml"
 NM_PROFILES=/run/NetworkManager/system-connections
 
@@ -79,14 +79,20 @@ newest_candidate() {
   echo "$newest"
 }
 
-# promote_candidate BACKUP: byter namn på netplans fil till det stabila namnet.
-# Ett tidigare stabilt konfig sparas i BACKUP så att det kan återställas.
-promote_candidate() {
-  local backup=$1 newest
-  newest=$(newest_candidate) || return 1
+# stash_stable BACKUP: flyttar undan en befintlig stabil konfig före netplan try, så att
+# kandidaten ensam definierar eth0 under provet (annars slås adresser och rutter ihop)
+# och så att rollback kan återställa den.
+stash_stable() {
+  local backup=$1
   if [[ -f $NETPLAN_STABLE ]]; then
-    cp -p "$NETPLAN_STABLE" "$backup" || return 1
+    mv "$NETPLAN_STABLE" "$backup"
   fi
+}
+
+# promote_candidate: byter namn på netplans fil till det stabila namnet.
+promote_candidate() {
+  local newest
+  newest=$(newest_candidate) || return 1
   mv -f "$newest" "$NETPLAN_STABLE" || return 1
   chmod 600 "$NETPLAN_STABLE"
 }
@@ -108,7 +114,8 @@ rollback() {
     [[ -e $f ]] && rm -f "$f"
   done
   if [[ -f $backup ]]; then
-    install -m 600 -o root -g root "$backup" "$NETPLAN_STABLE"
+    cp "$backup" "$NETPLAN_STABLE"
+    chmod 600 "$NETPLAN_STABLE"
   fi
   netplan apply
 }
@@ -129,10 +136,11 @@ set_static() {
   backup="$tmp/stable.bak"
   (umask 077 && printf '%s\n' "$yaml" > "$candidate")
 
+  stash_stable "$backup"
   log_info "Provar $CIDR via netplan try. Bekräfta med ENTER inom 5 minuter, annars återställs ändringen."
   netplan try --config-file "$candidate" --timeout 300 || try_rc=$?
   ((try_rc == 0)) || failed=1
-  if ((!failed)); then promote_candidate "$backup" || failed=1; fi
+  if ((!failed)); then promote_candidate || failed=1; fi
   if ((!failed)); then verify_static || failed=1; fi
 
   if ((failed)); then
