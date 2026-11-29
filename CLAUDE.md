@@ -24,4 +24,4 @@ Status: under uppstart, ingen kod ännu. Arbetsordning: Pi-provisionering först
 
 - Repot är **publikt** (github.com/nord-/motorvarmare). WiFi-lösenord, MQTT-inloggning, Tailscale-nycklar, MyWeblog-nycklar och lösenordshashar får aldrig checkas in. De ska ligga i lokala filer som `.gitignore` utesluter.
 - Dokumentation och commit-meddelanden skrivs på svenska.
-- Radslut är CRLF (`.gitattributes`). Undantag: allt som körs eller läses på Pi:n (skript, konfig, env-mallar, appkod) måste ha LF. `eol=crlf` tvingar CRLF även vid utcheckning på Linux, så varje sådan katalog behöver en `<katalog>/** text eol=lf`-regel i `.gitattributes`.
+- Radslut är **LF** i hela repot (`* text=auto eol=lf`), medvetet undantag från den globala CRLF-regeln: allt i repot körs eller läses på Pi:n (Linux), där CRLF bryter skript och ger `` i värden. Skriv nya filer med LF och lägg inte till CRLF-regler.

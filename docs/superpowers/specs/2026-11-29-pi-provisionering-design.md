@@ -67,7 +67,7 @@ docs/
 ```
 
 - `provision/provision.env` läggs i `.gitignore`.
-- `.gitattributes` kompletteras med `provision/** text eol=lf`. Repots `eol=crlf` tvingar annars CRLF även vid utcheckning på Linux, vilket bryter bash och ger lösenord med avslutande `\r`. Appens katalog får samma regel i app-fasen.
+- Repot har LF-radslut (`* text=auto eol=lf`), så skript och konfig fungerar direkt på Pi:n.
 - `.gitignore`: .NET-posterna ersätts med Python-poster (`.venv/`, `__pycache__/`).
 
 ## Arbetsflöde (checklistan i `docs/provisionering.md`)
