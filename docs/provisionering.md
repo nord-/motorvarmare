@@ -49,9 +49,8 @@ Per plugg, via pluggens webbgränssnitt. Fältnamnen är kontrollerade mot Shell
    - `user`: `shelly`
    - `pass`: lösenordet `MQTT_SHELLY_PASSWORD` från `provision.env` (skrivs men visas aldrig av `MQTT.GetConfig`)
    - `enable_rpc`: på (nämns i dokumentationen men står inte i konfigurationstabellen; kontrollera att alternativet finns i webbgränssnittet)
-   - `rpc_ntf`: på
+   - `rpc_ntf`: på (`enable_control` lämnas på standardvärdet; appen använder RPC)
    - `status_ntf`: på
-   - `enable_control`: av (den äldre kommandokanalen behövs inte)
 5. Switch (`Switch.SetConfig`):
    - `initial_state`: `off` (av efter strömavbrott)
    - `auto_off`: `true`

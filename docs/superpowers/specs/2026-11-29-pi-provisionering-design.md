@@ -195,7 +195,7 @@ Per plugg, via pluggens webbgränssnitt:
 1. Anslut till WiFi (hemma: hemmanätet; i klubben: EAP110:s SSID).
 2. Uppdatera firmware.
 3. Sätt lösenord på pluggens webbgränssnitt. Stäng av pluggens egen AP, Bluetooth (BLE) och Shelly Cloud.
-4. MQTT: på, server `<Pi:ns IP>:1883`, användare `shelly`, lösenord från `provision.env`. `enable_rpc` på, `rpc_ntf` på, `status_ntf` på, `enable_control` av (den äldre kommandokanalen behövs inte).
+4. MQTT: på, server `<Pi:ns IP>:1883`, användare `shelly`, lösenord från `provision.env`. `enable_rpc` på, `rpc_ntf` på, `status_ntf` på. `enable_control` lämnas på standardvärdet (på); appen använder RPC.
 5. Switch: `initial_state: off` (av efter strömavbrott), `auto_off: true`, `auto_off_delay: 28800` (8 h som hårt tak). Fältnamnen kontrolleras mot Shellys Switch-dokumentation när checklistan skrivs.
 6. Notera pluggens device-id (MQTT-klient-id och topic-prefix; används för koppling plugg ↔ flygplan i appen).
 
