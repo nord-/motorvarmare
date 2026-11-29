@@ -23,4 +23,4 @@ jobs:
           fi
 
       - name: bats
-        run: npm i -g bats@1.11.0 && bats tests/provision
+        run: sudo npm i -g bats@1.11.0 && bats tests/provision
