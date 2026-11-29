@@ -46,7 +46,7 @@ parse_args() {
   valid_ipv4 "$GATEWAY" || die "Ogiltig gateway: $GATEWAY"
   valid_ipv4 "$DNS" || die "Ogiltig DNS: $DNS"
   same_subnet "$CIDR" "$GATEWAY" || die "Gatewayen $GATEWAY ligger utanför subnätet $CIDR"
-  MODE=set
+  MODE="set"
 }
 
 require_root() {
