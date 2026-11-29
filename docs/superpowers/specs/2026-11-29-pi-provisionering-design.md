@@ -44,6 +44,7 @@ provision/
   files/
     mosquitto/mosquitto.conf        # ersätter /etc/mosquitto/mosquitto.conf
     journald/motorvarmare.conf      # → /etc/systemd/journald.conf.d/
+    log2ram/log2ram.conf            # → /etc/log2ram.conf
     apt/52motorvarmare-upgrades     # → /etc/apt/apt.conf.d/
     systemd/motorvarmare.service    # appens tjänst
 docs/
@@ -68,7 +69,7 @@ docs/
    ```
 4. `cp provision/provision.env.example provision/provision.env` och fyll i lösenorden.
 5. `sudo ./provision/provision.sh`
-6. Logga in i Tailscale via länken som skriptet skriver ut.
+6. Logga in i Tailscale via länken som skriptet skriver ut. Starta om Pi:n om skriptet säger att log2ram kräver det, och kör skriptet igen.
 7. Lägg in din publika SSH-nyckel i `~mv/.ssh/authorized_keys` och kör skriptet igen – då stängs lösenordsinloggning av.
 8. Anslut en Shelly-plugg mot brokern och verifiera med `mosquitto_sub` (se avsnittet om Shelly nedan).
 9. På plats i klubben: `sudo ./provision/set-static-ip.sh <ip/prefix> <gateway> [dns]` och peka om pluggarna på den nya adressen.
@@ -84,9 +85,12 @@ Varje steg kontrollerar om det redan är gjort, så att skriptet kan köras om. 
 2. **Paket.** `apt update`; installera `mosquitto`, `mosquitto-clients`, `python3-venv`, `unattended-upgrades`. Ingen full uppgradering – en omkörning ska aldrig dra in ny kärna oväntat.
 3. **Tidszon.** `timedatectl set-timezone Europe/Stockholm`. NTP via `systemd-timesyncd` (redan på).
 4. **SD-skonsamhet.**
-   - journald: `Storage=volatile`, `RuntimeMaxUse=50M`. Systemloggen ligger bara i RAM och försvinner vid omstart.
+   - **log2ram** (enligt `docs/overlamning.md`): `/var/log` ligger i en RAM-disk som skrivs till kortet en gång per dygn och vid kontrollerad avstängning. Loggen överlever därmed planerade omstarter, inklusive den automatiska kl. 22:00. Vid strömavbrott förloras det som loggats sedan senaste synk (högst ett dygn).
+   - Installeras från utvecklarens apt-repo (`packages.azlux.fr`) med signeringsnyckel i `/usr/share/keyrings/`, om paketet saknas. Planen ska verifiera att repot har en svit för Raspberry Pi OS aktuella Debian-version; annars används projektets installationsskript från GitHub på en fast version.
+   - `/etc/log2ram.conf`: `SIZE=128M` (standard). log2ram aktiveras först efter omstart – skriptet skriver ut att en omstart krävs om log2ram just installerades.
+   - journald: `Storage=persistent`, `SystemMaxUse=50M`, så att journalen hamnar i `/var/log/journal` (inne i log2rams RAM-disk) och alltid ryms under RAM-diskens storlek. Ett för stort tak skulle fylla RAM-disken och stoppa loggningen.
    - `/tmp` som tmpfs (`systemctl enable tmp.mount` om den inte redan är aktiv).
-   - Mosquitto och appen loggar till journald; inga loggfiler skrivs till kortet.
+   - Mosquitto och appen loggar till journald; inga egna loggfiler.
    - Appen sparar själv viktiga händelser (påslag/avslag och av vem, misslyckade kommandon, varningar om 0 W) i `/var/lib/motorvarmare`; det är en app-fråga och ingår inte här.
 5. **Mosquitto.**
    - Ersätt hela `/etc/mosquitto/mosquitto.conf` med repots version. En fil i `conf.d/` räcker inte, eftersom Debians standardfil sätter persistens och filloggning.
@@ -107,7 +111,8 @@ Varje steg kontrollerar om det redan är gjort, så att skriptet kan köras om. 
     - Publicera och prenumerera med kontot `motorvarmare` fungerar.
     - Anonym anslutning nekas.
     - Tailscale inloggat (visar tailnet-namn och adress).
-    - journald i läget `volatile`.
+    - log2ram aktiv och `/var/log` monterad i RAM (FEL om omstart efter installation inte gjorts).
+    - journald skriver till `/var/log/journal` med tak 50 MB.
     - unattended-upgrades aktiv.
     - Lösenordsinloggning med SSH: av/på (informativt).
     - Skriver ut Pi:ns IP-adress på LAN – den som pluggarna ska använda som MQTT-server.
