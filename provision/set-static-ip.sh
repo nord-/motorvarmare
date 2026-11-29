@@ -32,7 +32,7 @@ USAGE
 parse_args() {
   if [[ ${1:-} == --remove ]]; then
     [[ $# -eq 1 ]] || { usage; die "--remove tar inga fler argument"; }
-    MODE=remove
+    MODE="remove"
     return 0
   fi
   if [[ $# -lt 2 || $# -gt 3 ]]; then
