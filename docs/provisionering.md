@@ -74,11 +74,17 @@ Pluggen ska visa `<device-id>/status/switch:0`. Ta bort `~/.config/mosquitto_sub
 
 Den statiska adressen måste ligga **utanför** routerns DHCP-pool. I MR200:ns webbgränssnitt: **Advanced → Network → DHCP Server**. Poolen visas som start- och slutadress. Välj en adress utanför intervallet, i samma subnät som gatewayen.
 
-## Provtest av statisk IP hemma
+## Driftsättning i klubben (första testet av statisk IP)
 
-Gör detta innan klubbesöket, med en adress utanför hemrouterns DHCP-pool:
+Statisk IP har inte provats hemma; första testet sker på plats, där Pi:n sitter på `eth0`. Förbered och ta med:
 
-1. Kör `sudo /opt/motorvarmare/provision/set-static-ip.sh <ip/prefix> <gateway>` och bekräfta med ENTER inom 5 minuter. Utan bekräftelse återställs ändringen.
-2. Kontrollera med `ip -4 addr show eth0` och starta om Pi:n.
-3. Verifiera att Pi:n svarar på den nya adressen och via Tailscale.
-4. Gå tillbaka till DHCP med `sudo /opt/motorvarmare/provision/set-static-ip.sh --remove`.
+- micro-HDMI-kabel och tangentbord som reserv. Windows kan inte läsa kortets ext4-partition, så en felaktig nätverkskonfiguration går inte att rätta därifrån.
+- adressen du tänker använda, utanför routerns DHCP-pool (se avsnittet ovan).
+
+På plats:
+
+1. Logga in över Tailscale-adressen (100.x), som överlever adressbytet på LAN.
+2. Kör `sudo /opt/motorvarmare/provision/set-static-ip.sh <ip/prefix> <gateway> [dns]` och bekräfta med ENTER inom 5 minuter. Utan bekräftelse återställs ändringen automatiskt.
+3. Kontrollera med `ip -4 addr show eth0`, starta om Pi:n och verifiera att den svarar på den nya adressen och via Tailscale.
+4. Peka om pluggarna på den nya adressen (MQTT-server `<ip>:1883`).
+5. Misslyckas något: `sudo /opt/motorvarmare/provision/set-static-ip.sh --remove` går tillbaka till DHCP.
