@@ -23,3 +23,17 @@ PROVISION="$BATS_TEST_DIRNAME/../../provision/provision.sh"
   run bash -c 'source "$1"; ENV[MQTT_SHELLY_PASSWORD]=s1; ENV[MQTT_APP_PASSWORD]=a2; mqtt_passwd_fingerprint' _ "$PROVISION"
   [ "$output" != "$expected" ]
 }
+
+@test "mqtt_client_env skapar privata konfigfiler" {
+  run bash -c 'source "$1"; mqtt_client_env u1 p1' _ "$PROVISION"
+  [ "$status" -eq 0 ]
+  dir="$output"
+  [ -d "$dir" ]
+  [ "$(stat -c %a "$dir")" = "700" ]
+  grep -qx -e '-u u1' "$dir/mosquitto_sub"
+  grep -qx -e '-P p1' "$dir/mosquitto_sub"
+  grep -qx -e '-u u1' "$dir/mosquitto_pub"
+  grep -qx -e '-P p1' "$dir/mosquitto_pub"
+  [[ "$output" != *p1* ]]
+  rm -rf "$dir"
+}
