@@ -36,7 +36,7 @@ load_env() {
     if [[ $line =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]]; then
       key=${BASH_REMATCH[1]}
       value=${BASH_REMATCH[2]}
-      ENV[$key]=$value
+      ENV["$key"]=$value
     else
       die "$file rad $n är ogiltig (förväntat NYCKEL=värde)"
     fi
