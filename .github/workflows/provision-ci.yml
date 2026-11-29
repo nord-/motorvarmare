@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: shellcheck
-        run: git ls-files -z 'provision/*.sh' | xargs -0 -r shellcheck
+        run: git ls-files -z 'provision/*.sh' | xargs -0 -r shellcheck -x
 
       - name: Kontrollera körbit
         run: |
