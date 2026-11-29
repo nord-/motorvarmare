@@ -10,7 +10,6 @@ FILES_DIR="$REPO_DIR/provision/files"
 source "$REPO_DIR/provision/lib/common.sh"
 
 declare -gA ENV=()
-# shellcheck disable=SC2034  # läses av step_summary (uppgift 7)
 NEEDS_REBOOT=0
 
 # Steg 1: förkontroll.
@@ -53,6 +52,7 @@ step_logging() {
       journalctl --vacuum-size=40M
     fi
     log_warn "log2ram är inte aktiv än; omstart krävs"
+    # shellcheck disable=SC2034  # läses av step_summary (uppgift 7)
     NEEDS_REBOOT=1
   fi
 }
