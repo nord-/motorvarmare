@@ -8,6 +8,8 @@ FILES_DIR="$REPO_DIR/provision/files"
 
 # shellcheck source=lib/common.sh
 source "$REPO_DIR/provision/lib/common.sh"
+# shellcheck source=lib/ssh.sh
+source "$REPO_DIR/provision/lib/ssh.sh"
 
 declare -gA ENV=()
 NEEDS_REBOOT=0
@@ -161,6 +163,36 @@ step_upgrades() {
   install_logged "$FILES_DIR/apt/52motorvarmare-upgrades"     /etc/apt/apt.conf.d/52motorvarmare-upgrades 644 root:root || true
 }
 
+# Steg 9: SSH-härdning. Villkoren styr bara första installationen; en befintlig fil behålls alltid.
+step_ssh() {
+  local dest=/etc/ssh/sshd_config.d/00-motorvarmare.conf
+  local keys=/home/mv/.ssh/authorized_keys
+  local -a missing=()
+  local accepted
+
+  if [[ -f $dest ]]; then
+    log_info "SSH-härdningen finns redan; behåller $dest"
+    return 0
+  fi
+
+  authorized_keys_valid "$keys" || missing+=("en giltig $keys (varje rad måste vara en riktig nyckel)")
+  accepted=$(journalctl -u ssh.service --grep 'Accepted publickey for mv ' -o cat -n 1 2> /dev/null || true)
+  [[ -n $accepted ]] || missing+=("en inloggning som mv med nyckel (ingen träff i journalen)")
+
+  if ((${#missing[@]} > 0)); then
+    log_warn "Lämnar lösenordsinloggning på; saknas: $(IFS=';'; echo "${missing[*]}")"
+    return 0
+  fi
+
+  install_logged "$FILES_DIR/ssh/00-motorvarmare.conf" "$dest" 644 root:root || true
+  if sshd -t; then
+    systemctl reload ssh
+  else
+    rm -f "$dest"
+    die "sshd -t underkände konfigurationen; härdningen återtogs"
+  fi
+}
+
 step_summary() {
   return 0
 }
@@ -174,6 +206,7 @@ main() {
   step_tailscale
   step_app_base
   step_upgrades
+  step_ssh
   step_summary
 }
 
