@@ -5,7 +5,9 @@ Styrning av motorvärmare för Trollhättans Flygklubbs flygplan. Bokningar i My
 ## Struktur
 
 - `docs/overlamning.md` – bakgrund, hårdvara, nätverk och beslut från planeringen.
+- `docs/provisionering.md` – checklista från flashat kort till driftklar Pi.
+- `provision/` – skript och konfigfiler för provisioneringen (`provision.sh`, `set-static-ip.sh`).
 
 ## Status
 
-Under uppstart. Första steget är provisionering av Raspberry Pi:n.
+Under uppstart. Provisioneringsskripten är skrivna och testade i CI; verifiering på en riktig Pi återstår. Därefter kommer applikationen.
