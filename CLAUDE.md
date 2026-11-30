@@ -14,7 +14,7 @@ Deploying new code to the Pi: see "Deploying new code" in `docs/provisionering.m
 
 Status: provisioning of the Pi is done and has been run on real hardware (`provision/`, checklist in `docs/provisionering.md`). Remaining there: the first trial of `set-static-ip.sh` on site at the club (unverified against real netplan/NetworkManager).
 
-The application is built in three slices (#1 web service with plug status and manual control, #2 schedule, #3 MyWeblog). Slice 1 is deployed on the Pi and verified against a real plug (2026-11-30; spec and plan: `docs/superpowers/specs/2026-11-29-skiva-1-webbtjanst-design.md` and `docs/superpowers/plans/2026-11-29-skiva-1-webbtjanst.md`). Remaining: point 4 of the hardware checklist (embedding in Google Sites), deferred until everything is installed at the club after slice 3, and the ACL test 1b on the real Pi (needs sudo, see `tests/fixtures/shelly/README.md`).
+The application is built in three slices (#1 web service with plug status and manual control, #2 schedule, #3 MyWeblog). Slice 1 is deployed on the Pi and verified against a real plug (2026-11-30). Remaining: point 4 of the hardware checklist (embedding in Google Sites), deferred until everything is installed at the club after slice 3, and the ACL test 1b on the real Pi (needs sudo, see `tests/fixtures/shelly/README.md`).
 
 ## Build and test
 
