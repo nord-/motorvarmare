@@ -1,13 +1,13 @@
-# Motorvärmare
+# Engine heaters
 
-Styrning av motorvärmare för Trollhättans Flygklubbs flygplan. Bokningar i MyWeblog slår på värmen 5 h före start och av ca 1 h efter start. Två Shelly Outdoor Plug S Gen3 styrs via MQTT från en Raspberry Pi 4 i klubbhuset. Status och manuell styrning finns på en webbsida som exponeras via Tailscale Funnel.
+Engine heater control for the aircraft of Trollhättans Flygklubb. Bookings in MyWeblog switch on the heat 5 h before takeoff and switch it off about 1 h after takeoff. Two Shelly Outdoor Plug S Gen3 are controlled via MQTT from a Raspberry Pi 4 in the clubhouse. Status and manual control are available on a web page exposed via Tailscale Funnel.
 
-## Struktur
+## Structure
 
-- `docs/overlamning.md` – bakgrund, hårdvara, nätverk och beslut från planeringen.
-- `docs/provisionering.md` – checklista från flashat kort till driftklar Pi.
-- `provision/` – skript och konfigfiler för provisioneringen (`provision.sh`, `set-static-ip.sh`).
+- `docs/overlamning.md` – background, hardware, network and decisions from the planning.
+- `docs/provisionering.md` – checklist from a flashed card to a Pi ready for operation.
+- `provision/` – scripts and config files for the provisioning (`provision.sh`, `set-static-ip.sh`).
 
 ## Status
 
-Under uppstart. Provisioneringsskripten är skrivna och testade i CI; verifiering på en riktig Pi återstår. Därefter kommer applikationen.
+Starting up. The provisioning scripts are written and tested in CI; verification on a real Pi remains. The application follows after that.

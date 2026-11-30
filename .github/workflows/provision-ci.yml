@@ -10,17 +10,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: shellcheck
-        run: git ls-files -z 'provision/*.sh' | xargs -0 -r shellcheck -x -P SCRIPTDIR
+      - name: Build the test environment
+        run: docker compose build test
 
-      - name: Kontrollera körbit
+      - name: shellcheck
+        run: |
+          docker compose run --rm test bash -ec 'files=$(find provision -name "*.sh" | sort); test -n "$files"; printf "%s\n" $files; shellcheck -x -P SCRIPTDIR $files'
+
+      - name: Check executable bits
         run: |
           bad=$(git ls-files -s 'provision/*.sh' | awk '$1 != "100755" && $4 !~ /^provision\/lib\// {print $4}')
           if [ -n "$bad" ]; then
-            echo "Skript utan körbit (100755):" >&2
+            echo "Scripts without executable bit (100755):" >&2
             echo "$bad" >&2
             exit 1
           fi
 
       - name: bats
-        run: sudo npm i -g bats@1.11.0 && bats tests/provision
+        run: docker compose run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" test dev/run-as-host-user.sh bats tests/provision

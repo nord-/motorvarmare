@@ -9,10 +9,13 @@ Thumbs.db
 .venv/
 __pycache__/
 
-# Hemligheter
+# Secrets
 .env
 *.local.json
 provision/provision.env
 
-# Verktygsarbetsytor (checkas aldrig in)
+# Tool workspaces (never committed)
 .superpowers/
+
+# Python cache
+.pytest_cache/

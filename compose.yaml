@@ -1,0 +1,55 @@
+x-app: &app
+  build: .
+  image: motorvarmare-dev
+  volumes:
+    - .:/app
+
+services:
+  test:
+    <<: *app
+    profiles: ["test"]
+    command: pytest
+
+  mosquitto:
+    <<: *app
+    command: ["/app/dev/mosquitto-entrypoint.sh"]
+    healthcheck:
+      test: ["CMD", "mosquitto_pub", "-h", "localhost", "-u", "core", "-P", "dev-core", "-t", "motorvarmare/health", "-m", "x"]
+      interval: 2s
+      start_period: 1s
+
+  sim:
+    <<: *app
+    command: ["python3", "tools/shelly_sim.py", "run", "--host", "mosquitto", "--port", "1883",
+              "--env-file", "dev/mosquitto.env", "--plugs", "4", "--prefix-base", "shellysim",
+              "--http-port", "8081"]
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+
+  core:
+    <<: *app
+    command: ["python3", "-m", "motorvarmare.core"]
+    env_file: dev/core.env
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    healthcheck:
+      # Shows that core is connected to the broker, not just that the process is alive.
+      test: ["CMD-SHELL", "mosquitto_sub -h mosquitto -u core -P dev-core -t motorvarmare/core/online -C 1 -W 3 | grep -qx true"]
+      interval: 2s
+      start_period: 1s
+
+  web:
+    <<: *app
+    command: ["python3", "-m", "motorvarmare.web"]
+    env_file: dev/web.env
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/healthz"]
+      interval: 2s
+      start_period: 1s
