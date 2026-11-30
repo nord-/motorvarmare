@@ -1,0 +1,24 @@
+[Unit]
+Description=Engine heater control: web (widget and admin)
+After=mosquitto.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=motorvarmare-web
+Environment=PYTHONPATH=/opt/motorvarmare/src
+EnvironmentFile=/etc/motorvarmare/web.env
+LoadCredentialEncrypted=mqtt-password:/etc/credstore.encrypted/motorvarmare-web.mqtt-password
+LoadCredentialEncrypted=widget-password-hash:/etc/credstore.encrypted/motorvarmare-web.widget-password-hash
+LoadCredentialEncrypted=admin-password-hash:/etc/credstore.encrypted/motorvarmare-web.admin-password-hash
+LoadCredentialEncrypted=session-secret:/etc/credstore.encrypted/motorvarmare-web.session-secret
+ExecStart=/usr/bin/python3 -m motorvarmare.web
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+MemoryMax=150M
+
+[Install]
+WantedBy=multi-user.target

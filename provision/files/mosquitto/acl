@@ -1,0 +1,18 @@
+user core
+topic readwrite #
+
+user web
+topic read motorvarmare/state
+topic read motorvarmare/config
+topic read motorvarmare/core/online
+topic read motorvarmare/reply/#
+topic write motorvarmare/command
+
+user shelly
+topic deny motorvarmare/#
+topic write +/online
+topic write +/events/rpc
+topic write +/status/#
+topic read +/rpc
+topic read +/command/#
+topic write motorvarmare-core/rpc

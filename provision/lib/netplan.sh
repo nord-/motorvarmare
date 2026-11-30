@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Validering av IPv4/CIDR och rendering av netplan-YAML för statisk IP.
+# Validation of IPv4/CIDR and rendering of netplan YAML for a static IP.
 
-# valid_ipv4 IP: fyra oktetter 0–255 utan inledande nollor.
+# valid_ipv4 IP: four octets 0–255 without leading zeros.
 valid_ipv4() {
   local ip=$1 oct
   local -a octets
@@ -13,7 +13,7 @@ valid_ipv4() {
   done
 }
 
-# valid_cidr CIDR: IP/prefix med prefix 1–32.
+# valid_cidr CIDR: IP/prefix with prefix 1–32.
 valid_cidr() {
   local cidr=$1 prefix
   [[ $cidr == */* ]] || return 1
@@ -23,14 +23,14 @@ valid_cidr() {
   valid_ipv4 "${cidr%/*}"
 }
 
-# _ipv4_to_int IP: skriver adressen som heltal.
+# _ipv4_to_int IP: writes the address as an integer.
 _ipv4_to_int() {
   local -a o
   IFS=. read -ra o <<< "$1"
   echo $(((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]))
 }
 
-# same_subnet CIDR IP: 0 om IP ligger i CIDR:s nät.
+# same_subnet CIDR IP: 0 if IP is within the CIDR's network.
 same_subnet() {
   local cidr=$1 ip=$2 prefix mask net addr
   valid_cidr "$cidr" && valid_ipv4 "$ip" || return 1
@@ -41,7 +41,7 @@ same_subnet() {
   (((net & mask) == (addr & mask)))
 }
 
-# render_netplan_yaml CIDR GATEWAY DNS: skriver YAML på stdout.
+# render_netplan_yaml CIDR GATEWAY DNS: writes YAML to stdout.
 render_netplan_yaml() {
   local cidr=$1 gateway=$2 dns=$3
   cat <<YAML

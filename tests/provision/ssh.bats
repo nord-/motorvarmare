@@ -7,37 +7,37 @@ setup() {
   F="$BATS_TEST_TMPDIR/authorized_keys"
 }
 
-@test "giltig nyckel ger 0" {
+@test "valid key gives 0" {
   echo "$KEY" > "$F"
   run authorized_keys_valid "$F"
   [ "$status" -eq 0 ]
 }
 
-@test "giltig nyckel plus kommentar och tom rad ger 0" {
-  printf '# kommentar\n%s\n\n' "$KEY" > "$F"
+@test "valid key plus comment and empty line gives 0" {
+  printf '# comment\n%s\n\n' "$KEY" > "$F"
   run authorized_keys_valid "$F"
   [ "$status" -eq 0 ]
 }
 
-@test "giltig nyckel plus trasig rad ger 1" {
-  printf '%s\nssh-ed25519 trasig\n' "$KEY" > "$F"
+@test "valid key plus broken line gives 1" {
+  printf '%s\nssh-ed25519 broken\n' "$KEY" > "$F"
   run authorized_keys_valid "$F"
   [ "$status" -eq 1 ]
 }
 
-@test "tom fil ger 1" {
+@test "empty file gives 1" {
   : > "$F"
   run authorized_keys_valid "$F"
   [ "$status" -eq 1 ]
 }
 
-@test "bara kommentarer ger 1" {
-  printf '# bara kommentar\n' > "$F"
+@test "only comments gives 1" {
+  printf '# only a comment\n' > "$F"
   run authorized_keys_valid "$F"
   [ "$status" -eq 1 ]
 }
 
-@test "saknad fil ger 1" {
-  run authorized_keys_valid "$BATS_TEST_TMPDIR/finns-inte"
+@test "missing file gives 1" {
+  run authorized_keys_valid "$BATS_TEST_TMPDIR/does-not-exist"
   [ "$status" -eq 1 ]
 }
