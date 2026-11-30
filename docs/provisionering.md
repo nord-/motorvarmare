@@ -62,7 +62,18 @@ sudo provision/provision.sh
 
 The script restarts `motorvarmare-core` and `motorvarmare-web` when the code, a unit file or an env file has changed (a code change is detected by comparing `git rev-parse HEAD` against `/var/lib/motorvarmare-provision/app.rev`). The summary shows whether the services are running and whether Funnel is active.
 
+The script must be run from the clone in `/opt/motorvarmare`; it refuses to run from anywhere else, because the units hard-code `PYTHONPATH=/opt/motorvarmare/src`.
+
 The script is idempotent: a second run must not install or change any files or restart any services, and all checks must be OK.
+
+After the run:
+
+1. Check that both services started cleanly: `journalctl -u motorvarmare-core -u motorvarmare-web -n 50`. There should be no warnings or errors, and `core` should log `has contact` for each adopted plug.
+2. Switch a plug on and off from admin and from the widget. The web log shows `Plug <name> switched <on|off> from <widget|admin> by <address>`.
+
+`core` configures a plug only on adopt and rename, so a deploy never changes the configuration of plugs that are already adopted. To apply a changed desired configuration to an adopted plug, rename it in admin (the same name is fine) and look for `configuration changed: …` in the `core` log. A warning `no reply to Shelly.GetConfig, configuration check will be retried` means the check is still pending; `core` retries every 30 s while the plug is reachable.
+
+`master` history is linear (PRs are rebase-merged), so `git pull` fast-forwards. If the clone has diverged because a branch was force-pushed, `git fetch origin && git reset --hard origin/master` is correct, since nothing on the Pi is committed.
 
 ## Secrets and configuration on the Pi
 
