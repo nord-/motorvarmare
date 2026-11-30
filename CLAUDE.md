@@ -2,33 +2,44 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Projektet
+## The project
 
-Bokningsstyrd motorvärmarstyrning för Trollhättans Flygklubbs hangar. En bokning i MyWeblog ska slå på flygplanets motorvärmare 5 h före start och av ca 1 h efter start. Dessutom ska man kunna se status och effekt, toggla manuellt och slå av/på schemat. Allt detta sker via en webbapp som bäddas in på klubbens Google Sites-sida.
+Booking-driven engine heater control for the hangar of Trollhättans Flygklubb. A booking in MyWeblog should switch on the aircraft's engine heater 5 h before takeoff and switch it off about 1 h after takeoff. It should also be possible to see status and power, toggle manually, and enable/disable the schedule. All of this happens through a web app embedded in the club's Google Sites page.
 
-`docs/overlamning.md` är källan för hårdvara, nätverk, beslut och motiveringar samt öppna frågor. Läs den innan du föreslår arkitektur eller hårdvaruändringar. Besluten där (Shelly + WiFi/MQTT, ingen Home Assistant, Pi 4 1 GB, Tailscale Funnel) är redan tagna.
+`docs/overlamning.md` is the source for hardware, network, decisions and their rationale, and open questions. Read it before proposing architecture or hardware changes. The decisions there (Shelly + WiFi/MQTT, no Home Assistant, Pi 4 1 GB, Tailscale Funnel) are already made.
 
-Appen skrivs i **Python** (beslutat; överlämningen listar språket som öppen fråga). Fyra Shelly-pluggar, men antalet ska vara konfigurationsstyrt.
+The app is written in **Python** (decided; the handover lists the language as an open question). Four Shelly plugs, but the number must be configuration-driven.
 
-Status: provisioneringen av Pi:n är klar och körd på riktig hårdvara (`provision/`, checklista i `docs/provisionering.md`). Kvar där: första provet av `set-static-ip.sh` på plats i klubben (overifierat mot riktig netplan/NetworkManager). Nästa steg är applikationen (bokningspollning, schemaläggare, MQTT-styrning, webbapp), som specas och planeras först.
+Status: provisioning of the Pi is done and has been run on real hardware (`provision/`, checklist in `docs/provisionering.md`). Remaining there: the first trial of `set-static-ip.sh` on site at the club (unverified against real netplan/NetworkManager).
 
-## Bygg och test
+The application is built in three slices (#1 web service with plug status and manual control, #2 schedule, #3 MyWeblog). Slice 1 is deployed on the Pi and verified against a real plug (2026-11-30; spec and plan: `docs/superpowers/specs/2026-11-29-skiva-1-webbtjanst-design.md` and `docs/superpowers/plans/2026-11-29-skiva-1-webbtjanst.md`). Remaining: point 4 of the hardware checklist (embedding in Google Sites), deferred until everything is installed at the club after slice 3, and the ACL test 1b on the real Pi (needs sudo, see `tests/fixtures/shelly/README.md`).
 
-- Skripten är Bash (`provision/provision.sh`, `provision/set-static-ip.sh`, bibliotek i `provision/lib/`). Enhetstester med bats ligger i `tests/provision/*.bats`.
-- Utvecklingsmaskinen är Windows utan WSL/Docker, så **bats och shellcheck körs i CI** (`.github/workflows/provision-ci.yml`: `shellcheck -x -P SCRIPTDIR`, körbit 100755 på `provision/*.sh`, `bats tests/provision`). Verifiera med `git push` följt av `gh run list` och `gh run watch <id> --exit-status`.
-- Skript som körs direkt ska checkas in som körbara: `git update-index --chmod=+x <fil>`.
-- Python-appen är inte påbörjad; testkommandon läggs till här när den finns.
+## Build and test
 
-## Arkitektoniska begränsningar som inte syns i koden
+- **The development environment is Docker Desktop** (Debian trixie image with the same package versions as on the Pi, see `Dockerfile` and `deploy/apt-packages.txt`). The code is mounted as a volume.
+  - Whole suite (pytest): `docker compose run --rm test`
+  - One path: `docker compose run --rm test pytest <path> -v`
+  - Bats for the provisioning scripts: `docker compose run --rm test bats tests/provision`
+  - Smoke test: `docker compose up -d mosquitto sim core web`, then open `http://localhost:8080/widget` and `http://localhost:8080/admin`.
+  - In Git Bash, paths that start with `/` may need `MSYS_NO_PATHCONV=1`.
+- The scripts are Bash (`provision/provision.sh`, `provision/set-static-ip.sh`, libraries in `provision/lib/`). Bats unit tests are in `tests/provision/*.bats`.
+- CI (`.github/workflows/app-ci.yml` and `provision-ci.yml`) builds the same image and runs the suite, `shellcheck -x -P SCRIPTDIR`, the executable bit 100755 on `provision/*.sh` and `bats tests/provision`. Bats runs as non-root via `dev/run-as-host-user.sh` (some tests require it). Verify with `git push` followed by `gh run list` and `gh run watch <id> --exit-status`.
+- Scripts that are run directly must be committed as executable: `git update-index --chmod=+x <file>`.
+- The app uses only the standard library and the packages in `deploy/apt-packages.txt` (no pip on the Pi). Test helpers are in `tests/helpers.py`.
 
-- **Pluggarna sitter bakom CPE210:ns NAT.** Pi:n kan inte nå dem. Shelly-pluggarna ansluter utgående till Mosquitto på Pi:n, och all styrning och status går via MQTT (Shelly Gen2+ RPC: `<device-id>/rpc`, `<device-id>/status/...`, `<device-id>/events/rpc`). Föreslå aldrig HTTP-anrop direkt till pluggarna.
-- **Fail-safe ligger i pluggen, inte i Pi:n.** På-kommandon skickas med `toggle_after`, och pluggarna har `auto_off` som hårt tak. Ingen kodväg får lämna en plugg på utan tidsgräns. Overifierat: `toggle_after` ersätter troligen `auto_off`-timern medan den är aktiv – testa innan schemaläggaren byggs.
-- **Schemat räknas om idempotent vid varje pollning.** Värmefönster per bokning (`start − 5 h` till `start + 1 h`) slås ihop per flygplan. Avbokningar och ändringar ska hanteras genom omräkning, inte genom att spåra händelser.
-- **SD-kort och 1 GB RAM.** Minimera diskskrivningar (log2ram, ingen Mosquitto-persistens) och håll minnesavtrycket litet.
-- **Webbexponering via Tailscale Funnel.** Funnel sköter TLS och appen kör HTTP på localhost. Statussidan ramas in av Google Sites, så `Content-Security-Policy: frame-ancestors` måste tillåta Googles inbäddningsdomäner. Styrsidan (inloggning) öppnas i egen flik, aldrig i iframe, eftersom tredjepartscookies blockeras.
+## Architectural constraints that are not visible in the code
 
-## Konventioner
+- **The plugs sit behind the CPE210's NAT.** The Pi cannot reach them. The Shelly plugs connect outbound to Mosquitto on the Pi, and all control and status goes through MQTT (Shelly Gen2+ RPC: `<prefix>/rpc`, `<prefix>/status/...`, `<prefix>/events/rpc`). `<prefix>` is the plug's topic prefix, which can differ from the device id and must not contain `/`. Never propose HTTP calls directly to the plugs.
+- **Fail-safe lives in the plug, not in the Pi.** The plugs have `auto_off` as a hard cap. `core` sets it only on adopt and rename (retrying until the check has completed) and never corrects it afterwards (decided 2026-11-30); a disabled `auto_off` is shown as a warning in admin, detected via the plug's `config_changed` event. Automatic control (the schedule, #2) must never leave a plug on without a time limit and sends on-commands with `toggle_after`. Manual switch-on (slice 1) is sent without `toggle_after` and applies until someone switches off or the plug's `auto_off` fires; this is a deliberate decision. Unverified: `toggle_after` probably replaces the `auto_off` timer while it is active – test before building the scheduler.
+- **The schedule is recomputed idempotently on every poll.** Heating window per booking (`start − 5 h` to `start + 1 h`), merged per aircraft. Cancellations and changes must be handled by recomputation, not by tracking events.
+- **SD card and 1 GB RAM.** Minimise disk writes (log2ram, no Mosquitto persistence) and keep the memory footprint small.
+- **Web exposure via Tailscale Funnel.** Funnel handles TLS and the app runs HTTP on localhost. The widget (`/widget`, status and control) is framed by Google Sites, so `Content-Security-Policy: frame-ancestors` must allow Google's embedding domains. The widget controls with a password per action and without a session, because third-party cookies are blocked. Admin (`/admin`, login with session) is opened in its own tab, never in an iframe.
+- **MQTT ACL without `pattern` rules.** The client chooses its own client id, so `%c` rules grant write access to other clients' topics. The accounts `core`, `web` and `shelly` have explicit rules (`provision/files/mosquitto/acl`). Do not widen the ACL to get rid of denied publishes from the plugs.
+- **Secrets via systemd credentials.** They are stored encrypted in `/etc/credstore.encrypted/` and read by the services as files in `$CREDENTIALS_DIRECTORY`, never as environment variables. Widget and admin passwords exist on the Pi only as argon2 hashes. `/etc/motorvarmare/*.env` contains no secrets.
 
-- Repot är **publikt** (github.com/nord-/motorvarmare). WiFi-lösenord, MQTT-inloggning, Tailscale-nycklar, MyWeblog-nycklar och lösenordshashar får aldrig checkas in. De ska ligga i lokala filer som `.gitignore` utesluter.
-- Dokumentation och commit-meddelanden skrivs på svenska.
-- Radslut är **LF** i hela repot (`* text=auto eol=lf`), medvetet undantag från den globala CRLF-regeln: allt i repot körs eller läses på Pi:n (Linux), där CRLF bryter skript och ger `\r` i värden. Skriv nya filer med LF och lägg inte till CRLF-regler.
+## Conventions
+
+- The repo is **public** (github.com/nord-/motorvarmare). WiFi passwords, MQTT logins, Tailscale keys, MyWeblog keys and password hashes must never be committed, except the fake development credentials under `dev/`. They must live in local files that `.gitignore` excludes.
+- Everything in the repository is in English: code, comments, logs, UI and documentation. Conversation with Rickard may be in Swedish.
+- Commit messages are semantic commits in English: `<type>(<scope>): <subject>`, where type is one of feat, fix, docs, style, refactor, test, chore, perf, build, ci. The last line is `Refs #<issue>`. Never add AI attribution.
+- Line endings are **LF** throughout the repo (`* text=auto eol=lf`), a deliberate exception to the global CRLF rule: everything in the repo is run or read on the Pi (Linux), where CRLF breaks scripts and puts `\r` in values. Write new files with LF and do not add CRLF rules.
