@@ -1,54 +1,54 @@
 #!/usr/bin/env bash
-# Gemensamma hjälpfunktioner för provisioneringsskripten.
-# Biblioteket sourcas och sätter inte set -e självt; det ärvs från anroparen.
+# Shared helper functions for the provisioning scripts.
+# The library is sourced and does not set set -e itself; it is inherited from the caller.
 
 CHECK_FAILURES=0
 
 log_info() { printf '[info] %s\n' "$*" >&2; }
-log_warn() { printf '[varning] %s\n' "$*" >&2; }
+log_warn() { printf '[warning] %s\n' "$*" >&2; }
 
 die() {
-  printf '[fel] %s\n' "$*" >&2
+  printf '[error] %s\n' "$*" >&2
   exit 1
 }
 
 # load_env FILE KEY...
-# Läser NYCKEL=värde-rader bokstavligt (utan source) till den globala
-# assoc-arrayen ENV, som anroparen måste ha deklarerat med `declare -gA ENV`.
+# Reads KEY=value lines literally (without source) into the global
+# assoc array ENV, which the caller must have declared with `declare -gA ENV`.
 load_env() {
   local file=$1
   shift
   local owners=${ENV_ALLOWED_OWNERS:-"mv root"}
   local line key value n=0 owner allowed ok=0 k
 
-  [[ -f $file ]] || die "Hittar inte $file"
-  [[ $(stat -c %a "$file") == 600 ]] || die "$file måste ha mod 600 (kör: chmod 600 $file)"
+  [[ -f $file ]] || die "Cannot find $file"
+  [[ $(stat -c %a "$file") == 600 ]] || die "$file must have mode 600 (run: chmod 600 $file)"
   owner=$(stat -c %U "$file")
   for allowed in $owners; do
     [[ $owner == "$allowed" ]] && ok=1
   done
-  ((ok)) || die "$file ägs av $owner; tillåtna ägare: $owners"
+  ((ok)) || die "$file is owned by $owner; allowed owners: $owners"
 
   while IFS= read -r line || [[ -n $line ]]; do
     n=$((n + 1))
-    [[ $line == *$'\r'* ]] && die "$file rad $n innehåller \r (CRLF-radslut); spara filen med LF"
+    [[ $line == *$'\r'* ]] && die "$file line $n contains \r (CRLF line ending); save the file with LF"
     [[ -z $line || $line == \#* ]] && continue
     if [[ $line =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]]; then
       key=${BASH_REMATCH[1]}
       value=${BASH_REMATCH[2]}
       ENV["$key"]=$value
     else
-      die "$file rad $n är ogiltig (förväntat NYCKEL=värde)"
+      die "$file line $n is invalid (expected KEY=value)"
     fi
   done < "$file"
 
   for k in "$@"; do
-    [[ -n ${ENV[$k]:-} ]] || die "$file saknar värde för $k"
+    [[ -n ${ENV[$k]:-} ]] || die "$file has no value for $k"
   done
 }
 
 # install_if_changed SRC DEST MODE OWNER:GROUP
-# Returnerar 0 om filen skrevs, 1 om innehåll, mod och ägare redan stämde.
+# Returns 0 if the file was written, 1 if content, mode and owner already matched.
 install_if_changed() {
   local src=$1 dest=$2 mode=$3 owner=$4
   if [[ -f $dest ]] \
@@ -61,8 +61,8 @@ install_if_changed() {
   return 0
 }
 
-# write_if_changed DEST MODE OWNER:GROUP  (innehåll från stdin)
-# Samma returvärden som install_if_changed.
+# write_if_changed DEST MODE OWNER:GROUP  (content from stdin)
+# Same return values as install_if_changed.
 write_if_changed() {
   local dest=$1 mode=$2 owner=$3 tmp rc=0
   tmp=$(umask 077 && mktemp "$(dirname "$dest")/.write_if_changed.XXXXXX")
@@ -73,14 +73,14 @@ write_if_changed() {
 }
 
 # check NAME FIX -- CMD...
-# Skriver OK/FEL och räknar upp CHECK_FAILURES vid fel. Påverkas inte av set -e.
+# Prints OK/FAIL and increments CHECK_FAILURES on failure. Not affected by set -e.
 check() {
   local name=$1 fix=$2
   shift 3
   if "$@" > /dev/null 2>&1; then
     printf 'OK   %s\n' "$name"
   else
-    printf 'FEL  %s – åtgärd: %s\n' "$name" "$fix"
+    printf 'FAIL %s – fix: %s\n' "$name" "$fix"
     CHECK_FAILURES=$((CHECK_FAILURES + 1))
   fi
   return 0

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Sätter statisk IP på eth0 via netplan, med återställning om ändringen inte bekräftas.
-# Körs som root på plats i klubben, helst via SSH över Tailscale-adressen.
+# Sets a static IP on eth0 via netplan, rolling back if the change is not confirmed.
+# Run as root on site at the club, preferably over SSH via the Tailscale address.
 #   set-static-ip.sh <ip/prefix> <gateway> [dns]
-#   set-static-ip.sh --remove          (tillbaka till DHCP)
+#   set-static-ip.sh --remove          (back to DHCP)
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
@@ -22,51 +22,51 @@ DNS=""
 
 usage() {
   cat >&2 <<'USAGE'
-Användning:
-  set-static-ip.sh <ip/prefix> <gateway> [dns]   (dns är gatewayen om den utelämnas)
-  set-static-ip.sh --remove                      (tillbaka till DHCP)
+Usage:
+  set-static-ip.sh <ip/prefix> <gateway> [dns]   (dns defaults to the gateway if omitted)
+  set-static-ip.sh --remove                      (back to DHCP)
 USAGE
 }
 
-# parse_args ARG...: sätter MODE, CIDR, GATEWAY och DNS; anropar die vid fel.
+# parse_args ARG...: sets MODE, CIDR, GATEWAY and DNS; calls die on error.
 parse_args() {
   if [[ ${1:-} == --remove ]]; then
-    [[ $# -eq 1 ]] || { usage; die "--remove tar inga fler argument"; }
+    [[ $# -eq 1 ]] || { usage; die "--remove takes no further arguments"; }
     MODE="remove"
     return 0
   fi
   if [[ $# -lt 2 || $# -gt 3 ]]; then
     usage
-    die "Fel antal argument"
+    die "Wrong number of arguments"
   fi
   CIDR=$1
   GATEWAY=$2
   DNS=${3:-$2}
-  valid_cidr "$CIDR" || die "Ogiltig adress/prefix: $CIDR (förväntat t.ex. 192.168.1.50/24)"
-  valid_ipv4 "$GATEWAY" || die "Ogiltig gateway: $GATEWAY"
-  valid_ipv4 "$DNS" || die "Ogiltig DNS: $DNS"
-  same_subnet "$CIDR" "$GATEWAY" || die "Gatewayen $GATEWAY ligger utanför subnätet $CIDR"
+  valid_cidr "$CIDR" || die "Invalid address/prefix: $CIDR (expected e.g. 192.168.1.50/24)"
+  valid_ipv4 "$GATEWAY" || die "Invalid gateway: $GATEWAY"
+  valid_ipv4 "$DNS" || die "Invalid DNS: $DNS"
+  same_subnet "$CIDR" "$GATEWAY" || die "Gateway $GATEWAY is outside subnet $CIDR"
   MODE="set"
 }
 
 require_root() {
-  [[ $EUID -eq 0 ]] || die "Skriptet måste köras som root (sudo)."
+  [[ $EUID -eq 0 ]] || die "The script must be run as root (sudo)."
 }
 
-# check_network_control: eth0 ska styras av netplan och inte av en fristående NM-profil.
+# check_network_control: eth0 must be controlled by netplan and not by a standalone NM profile.
 check_network_control() {
   local name dev
   [[ -n $(netplan get ethernets.eth0 2> /dev/null) ]] \
-    || die "eth0 finns inte i netplan-konfigurationen; avbryter."
+    || die "eth0 is not in the netplan configuration; aborting."
   while IFS=: read -r name dev; do
     if [[ $dev == eth0 && $name != netplan-* ]]; then
-      die "eth0 styrs av en fristående NetworkManager-profil ('$name'), inte av netplan. Två profiler skulle konkurrera; ta bort eller byt namn på profilen först."
+      die "eth0 is controlled by a standalone NetworkManager profile ('$name'), not by netplan. Two profiles would compete; remove or rename the profile first."
     fi
   done < <(nmcli -t -f NAME,DEVICE connection show --active)
 }
 
-# newest_candidate: skriver sökvägen till den nyaste netplan-filen som netplan try lagt
-# i /etc/netplan (alla 90-motorvarmare-static*.yaml utom det stabila namnet).
+# newest_candidate: writes the path of the newest netplan file that netplan try placed
+# in /etc/netplan (any 90-motorvarmare-static*.yaml except the stable name).
 newest_candidate() {
   local f newest=""
   for f in "$NETPLAN_DIR"/90-motorvarmare-static*.yaml; do
@@ -79,9 +79,9 @@ newest_candidate() {
   echo "$newest"
 }
 
-# stash_stable BACKUP: flyttar undan en befintlig stabil konfig före netplan try, så att
-# kandidaten ensam definierar eth0 under provet (annars slås adresser och rutter ihop)
-# och så att rollback kan återställa den.
+# stash_stable BACKUP: moves an existing stable config aside before netplan try, so that
+# the candidate alone defines eth0 during the trial (otherwise addresses and routes are merged)
+# and so that rollback can restore it.
 stash_stable() {
   local backup=$1
   if [[ -f $NETPLAN_STABLE ]]; then
@@ -89,7 +89,7 @@ stash_stable() {
   fi
 }
 
-# promote_candidate: byter namn på netplans fil till det stabila namnet.
+# promote_candidate: renames netplan's file to the stable name.
 promote_candidate() {
   local newest
   newest=$(newest_candidate) || return 1
@@ -107,7 +107,7 @@ verify_static() {
   return 1
 }
 
-# rollback BACKUP: tar bort kandidatfiler, återställer ett tidigare stabilt konfig och tillämpar.
+# rollback BACKUP: removes candidate files, restores a previous stable config and applies.
 rollback() {
   local backup=$1 f
   for f in "$NETPLAN_DIR"/90-motorvarmare-static*.yaml; do
@@ -127,7 +127,7 @@ set_static() {
 
   yaml=$(render_netplan_yaml "$CIDR" "$GATEWAY" "$DNS")
   if [[ $(ip -4 -o addr show eth0) == *" $CIDR "* && -f $NETPLAN_STABLE && $(< "$NETPLAN_STABLE") == "$yaml" ]]; then
-    log_info "eth0 har redan $CIDR och konfigurationen är på plats; inget att göra."
+    log_info "eth0 already has $CIDR and the configuration is in place; nothing to do."
     return 0
   fi
 
@@ -137,7 +137,7 @@ set_static() {
   (umask 077 && printf '%s\n' "$yaml" > "$candidate")
 
   stash_stable "$backup"
-  log_info "Provar $CIDR via netplan try. Bekräfta med ENTER inom 5 minuter, annars återställs ändringen."
+  log_info "Trying $CIDR via netplan try. Confirm with ENTER within 5 minutes, otherwise the change is rolled back."
   netplan try --config-file "$candidate" --timeout 300 || try_rc=$?
   ((try_rc == 0)) || failed=1
   if ((!failed)); then promote_candidate || failed=1; fi
@@ -146,10 +146,10 @@ set_static() {
   if ((failed)); then
     rollback "$backup"
     rm -rf "$tmp"
-    die "Ändringen återställdes – Pi:n kör med tidigare nätverksinställning."
+    die "The change was rolled back – the Pi is running with its previous network settings."
   fi
   rm -rf "$tmp"
-  log_info "Statisk IP satt: $CIDR (gateway $GATEWAY, dns $DNS)"
+  log_info "Static IP set: $CIDR (gateway $GATEWAY, dns $DNS)"
   ip -4 -o addr show eth0
 }
 
@@ -160,7 +160,7 @@ remove_static() {
     [[ -e $f ]] && rm -f "$f"
   done
   netplan apply
-  log_info "Tillbaka till DHCP. Ny adress:"
+  log_info "Back to DHCP. New address:"
   ip -4 -o addr show eth0
 }
 

@@ -1,95 +1,140 @@
-# Provisionering av Pi:n
+# Provisioning the Pi
 
-Checklista från flashat kort till driftklar Pi. Bakgrund och motiveringar finns i `docs/superpowers/specs/2026-11-29-pi-provisionering-design.md`.
+Checklist from a flashed card to a Pi that is ready for operation. Background and rationale are in `docs/superpowers/specs/2026-11-29-pi-provisionering-design.md`.
 
-Förutsättning: kortet är flashat med Raspberry Pi Imager (Raspberry Pi OS Lite 64-bit, Debian 13), värdnamn `motorflygklubb-mv`, användare `mv`, SSH påslaget med lösenord.
+Prerequisite: the card is flashed with Raspberry Pi Imager (Raspberry Pi OS Lite 64-bit, Debian 13), hostname `motorflygklubb-mv`, user `mv`, SSH enabled with a password.
 
-## Checklista
+## Checklist
 
-1. Logga in: `ssh mv@motorflygklubb-mv.local`
-2. Uppdatera, installera git och starta om (alltid – firmwareuppdateringar kräver omstart även när ingen kärna uppdaterats):
+1. Log in: `ssh mv@motorflygklubb-mv.local`
+2. Update, install git and reboot (always – firmware updates require a reboot even when no kernel was updated):
    ```bash
    sudo apt update && sudo apt full-upgrade -y && sudo apt install -y git
    sudo reboot
    ```
-3. Klona repot som `mv` till en förskapad katalog i `/opt`:
+3. Clone the repo as `mv` into a pre-created directory in `/opt`:
    ```bash
    sudo install -d -o mv -g mv /opt/motorvarmare
    git clone https://github.com/nord-/motorvarmare /opt/motorvarmare
    ```
-4. Skapa hemligheterna:
+4. Create the secrets:
    ```bash
    cd /opt/motorvarmare/provision
    install -m 600 provision.env.example provision.env
-   openssl rand -hex 24   # kör en gång per lösenord och klistra in
+   openssl rand -hex 24   # run once per password and paste in
    ```
-   Spara innehållet i `provision.env` i en lösenordshanterare – utan det måste alla pluggar konfigureras om om kortet dör.
-5. `sudo /opt/motorvarmare/provision/provision.sh`. Första körningen väntar vid Tailscale-inloggningen: öppna länken som skrivs ut och logga in, så fortsätter skriptet. Sammanfattningen visar FEL för log2ram tills Pi:n startats om (steg 7).
-6. I Tailscales adminkonsol: stäng av nyckelns utgångsdatum ("Disable key expiry") för noden, annars tappas fjärråtkomsten efter 180 dagar.
-7. Starta om (log2ram aktiveras vid omstart) och kör `sudo /opt/motorvarmare/provision/provision.sh` igen.
-8. Lägg in din publika SSH-nyckel i `~mv/.ssh/authorized_keys`, logga in en gång med nyckeln och kör skriptet igen – då stängs lösenordsinloggning av. Skriptet härdar bara om varje rad i `authorized_keys` är en giltig nyckel och journalen visar en nyckelinloggning som `mv`; annars skrivs en varning och lösenordsinloggning lämnas på.
-9. Konfigurera Shelly-pluggarna (avsnittet nedan) och verifiera med `mosquitto_sub`.
-10. På plats i klubben, inloggad via Tailscale-adressen (100.x – den överlever adressbytet på LAN): `sudo /opt/motorvarmare/provision/set-static-ip.sh <ip/prefix> <gateway> [dns]` och peka om pluggarna på den nya adressen. Ta med micro-HDMI-kabel och tangentbord som reserv – Windows kan inte läsa kortets ext4-partition, så en felaktig nätverkskonfiguration går inte att rätta från Windows-datorn.
-11. När allt fungerar: spara en image av kortet på reservkortet. Imagen innehåller hemligheterna och Tailscale-identiteten – förvara reservkortet säkert och starta **aldrig** båda korten samtidigt (nodkonflikt i Tailscale).
+   Keys in `provision.env` (all are required; the script aborts if any is missing):
+   - `MQTT_SHELLY_PASSWORD`, `MQTT_CORE_PASSWORD`, `MQTT_WEB_PASSWORD`: MQTT passwords for the plugs and the `core` and `web` services. Generated with `openssl rand -hex 24`. They must exist in plain text, because Mosquitto's password file is built from them.
+   - `WIDGET_PASSWORD_HASH`, `ADMIN_PASSWORD_HASH`: argon2 hashes of the widget password (shared with the members) and the admin password. See the next paragraph.
+   - `WEB_SESSION_SECRET`: key for the session cookies, `openssl rand -hex 24`.
 
-Deploy av ny kod framöver: `git pull` som `mv` i `/opt/motorvarmare`; omstart av appen specas i app-fasen.
+   `MQTT_APP_PASSWORD` from the earlier provisioning is dropped. The script removes the old user `motorvarmare` and `/etc/motorvarmare/motorvarmare.env`.
 
-Skriptet är idempotent: en andra körning ska inte installera eller ändra några filer eller starta om några tjänster, och alla kontroller ska vara OK.
+   **Create the hashes on the development computer, not on the Pi** (the plain-text passwords must never exist there). Run once per password:
+   ```powershell
+   docker compose run --rm test python3 -m motorvarmare.web.auth hash
+   ```
+   - Run it in PowerShell or Windows Terminal. There the container gets a TTY and asks for the password without echoing it.
+   - In Git Bash (mintty) stdin is not a TTY, and the password is then visible on screen. Do not use Git Bash for this.
+   - Paste the hash into `provision.env`. `$` in the hashes needs no quotes, because `load_env` reads the values literally.
+   - Keep the plain-text passwords only in the password manager.
 
-## Shelly-pluggarna
+   Keep the contents of `provision.env` in a password manager – without it, all plugs must be reconfigured if the card dies.
+5. `sudo /opt/motorvarmare/provision/provision.sh`. The first run waits at the Tailscale login: open the link that is printed and log in, and the script continues. The summary shows FAIL for log2ram until the Pi has been rebooted (step 7), and FAIL for Funnel until step 6 is done.
+6. In the Tailscale admin console:
+   - Disable the key expiry ("Disable key expiry") for the node, otherwise remote access is lost after 180 days.
+   - Enable Funnel for the node: enable HTTPS certificates and MagicDNS for the tailnet, and give the node the `funnel` attribute in the access policy. Port 443 must be allowed for Funnel. Without this the script runs no `tailscale funnel` command (which could otherwise wait indefinitely for interactive activation), but prints what is missing and continues.
+   - Then run `sudo /opt/motorvarmare/provision/provision.sh` again. It enables Funnel and prints the public address (`https://<node>.<tailnet>.ts.net`). The address is embedded in Google Sites; `WEB_PUBLIC_URL` is set automatically by the script from the node's DNS name.
+7. Reboot (log2ram is activated on reboot) and run `sudo /opt/motorvarmare/provision/provision.sh` again.
+8. Add your public SSH key to `~mv/.ssh/authorized_keys`, log in once with the key and run the script again – that turns off password login. The script hardens only if every line in `authorized_keys` is a valid key and the journal shows a key login as `mv`; otherwise it prints a warning and leaves password login on.
+9. Configure the Shelly plugs (section below) and verify with `mosquitto_sub`.
+10. On site at the club, logged in via the Tailscale address (100.x – it survives the address change on the LAN): `sudo /opt/motorvarmare/provision/set-static-ip.sh <ip/prefix> <gateway> [dns]` and point the plugs at the new address. Bring a micro-HDMI cable and a keyboard as a fallback – Windows cannot read the card's ext4 partition, so a faulty network configuration cannot be fixed from the Windows computer.
+11. When everything works: save an image of the card to the spare card. The image contains the secrets and the Tailscale identity – store the spare card securely and **never** start both cards at the same time (node conflict in Tailscale).
 
-Per plugg, via pluggens webbgränssnitt. Fältnamnen är kontrollerade mot Shellys dokumentation för [Switch](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Switch) och [MQTT](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Mqtt) (2026-11-29).
+## Deploying new code
 
-1. Anslut till WiFi (hemma: hemmanätet; i klubben: EAP110:s SSID).
-2. Uppdatera firmware.
-3. Sätt lösenord på pluggens webbgränssnitt. Stäng av pluggens egen AP, Bluetooth (BLE) och Shelly Cloud.
+As `mv` in `/opt/motorvarmare`:
+
+```bash
+git pull
+sudo provision/provision.sh
+```
+
+The script restarts `motorvarmare-core` and `motorvarmare-web` when the code, a unit file or an env file has changed (a code change is detected by comparing `git rev-parse HEAD` against `/var/lib/motorvarmare-provision/app.rev`). The summary shows whether the services are running and whether Funnel is active.
+
+The script is idempotent: a second run must not install or change any files or restart any services, and all checks must be OK.
+
+## Secrets and configuration on the Pi
+
+- **Encrypted secrets** (systemd credentials) are in `/etc/credstore.encrypted/` (root, 700, files mode 600), one file per secret: `motorvarmare-core.mqtt-password`, `motorvarmare-web.mqtt-password`, `motorvarmare-web.widget-password-hash`, `motorvarmare-web.admin-password-hash` and `motorvarmare-web.session-secret`. The services get them as files in `$CREDENTIALS_DIRECTORY`; they are not visible in the process environment.
+- The encryption uses the host key (`systemd-creds setup`). The Pi 4 has no TPM, so this does not protect against someone who has the whole SD card. A copy of `/etc` without the host key cannot be decrypted.
+- Provisioning re-encrypts a secret only when the file is missing or the value in `provision.env` has changed (a sha256 per value is stored in `/var/lib/motorvarmare-provision/`), and then restarts the service. Change a password by editing `provision.env` and running the script.
+- If `ADMIN_PASSWORD_HASH` is changed, all admin sessions become invalid.
+- **Non-secret configuration:** `/etc/motorvarmare/core.env` and `/etc/motorvarmare/web.env` (including `MQTT_HOST` and `WEB_PUBLIC_URL`). The plug configuration (`config.json`) is in `/var/lib/motorvarmare/` and is written by `core`. Thresholds in `config.json` are changed over SSH: stop `core`, edit the file with `sudo` (the directory is owned by `motorvarmare-core`, mode 0700) and start `core`, otherwise `core` may overwrite the change.
+
+## The Shelly plugs
+
+Per plug, via the plug's web interface. The field names have been checked against Shelly's documentation for [Switch](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Switch) and [MQTT](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Mqtt) (2026-11-29).
+
+1. Connect to WiFi (at home: the home network; at the club: the EAP110's SSID).
+2. Update the firmware.
+3. Set a password on the plug's web interface.
 4. MQTT (`MQTT.SetConfig`):
-   - `enable`: på
-   - `server`: `<Pi:ns IP>:1883`
+   - `enable`: on
+   - `server`: `<the Pi's IP>:1883`
    - `user`: `shelly`
-   - `pass`: lösenordet `MQTT_SHELLY_PASSWORD` från `provision.env` (skrivs men visas aldrig av `MQTT.GetConfig`)
-   - `enable_rpc`: på (nämns i dokumentationen men står inte i konfigurationstabellen; kontrollera att alternativet finns i webbgränssnittet)
-   - `rpc_ntf`: på (`enable_control` lämnas på standardvärdet; appen använder RPC)
-   - `status_ntf`: på
-5. Switch (`Switch.SetConfig`):
-   - `initial_state`: `off` (av efter strömavbrott)
-   - `auto_off`: `true`
-   - `auto_off_delay`: `28800` (8 h som hårt tak)
-6. Notera pluggens **topic-prefix** (fältet `topic_prefix`; standard är device-id men kan vara ändrat, t.ex. `shellyflyg1-e4b063d7c074`). Det är prefixet som används i alla MQTT-topics och som kopplar plugg ↔ flygplan i appen. Device-id syns som `src` i RPC-svar och kan skilja sig.
+   - `pass`: the password `MQTT_SHELLY_PASSWORD` from `provision.env` (written but never shown by `MQTT.GetConfig`)
+   - `enable_rpc`: on (mentioned in the documentation but not in the configuration table; check that the option exists in the web interface)
+5. Note the plug's **topic prefix** (the field `topic_prefix`; the default is the device id but it may have been changed, e.g. `shellyflyg1-e4b063000001`). It is the prefix used in all MQTT topics and that links plug ↔ aircraft in the app. The device id is shown as `src` in RPC replies and may differ. The topic prefix must **not** contain `/` (the app does not handle that) and must not start with `motorvarmare`.
 
-Verifiera på Pi:n (lösenordet läses från en options-fil så att det inte syns i processlistan):
+The rest is set by `core` itself when the plug is adopted (the notifications `status_ntf` and `rpc_ntf`, `auto_off` with `PLUG_AUTO_OFF_SECONDS`, `initial_state: off`, Shelly Cloud, BLE and own AP off, name). Later deviations are shown in admin but not corrected.
+
+Verify on the Pi with the account `core` (which may read and write all topics; `shelly` and `web` are restricted by the ACL). The password is read from an options file so that it is not visible in the process list:
 
 ```bash
 mkdir -p ~/.config && umask 077
-printf -- '-u motorvarmare\n-P %s\n' '<MQTT_APP_PASSWORD>' > ~/.config/mosquitto_sub
+printf -- '-u core\n-P %s\n' '<MQTT_CORE_PASSWORD>' > ~/.config/mosquitto_sub
 mosquitto_sub -t '#' -v
 ```
 
-Pluggen ska visa `<prefix>/online true`. `status_ntf` skickar bara vid ändring, så be om status direkt (skrivskyddat) för att se `<prefix>/status/switch:0`:
+The plug should show `<prefix>/online true`. When `core` has switched on `status_ntf`, the plug sends `<prefix>/status/switch:0` on every change. RPC can be tried like this (the password is then visible in the process list for a short while; use only on the Pi during a trial run): publish `{"id":1,"src":"provtest","method":"Switch.GetStatus","params":{"id":0}}` on `<prefix>/rpc` and listen on `provtest/rpc`. Verified 2026-11-29 against an Outdoor Plug S Gen3. After a reboot `output` is false (`initial_state: off`). Delete `~/.config/mosquitto_sub` afterwards.
 
-```bash
-mosquitto_pub -u motorvarmare -P '<MQTT_APP_PASSWORD>' -t '<prefix>/command/switch:0' -m status_update
-```
+If the plug is already adopted in the app, `core` publishes its own RPC calls with `src: "motorvarmare-core"`; they are also visible in `mosquitto_sub -t '#' -v`.
 
-(Lösenordet syns då i processlistan en kort stund; använd bara på Pi:n vid provkörning.) RPC fungerar likadant: publicera `{"id":1,"src":"provtest","method":"Switch.GetStatus","params":{"id":0}}` på `<prefix>/rpc` och lyssna på `provtest/rpc`. Verifierat 2026-11-29 mot en Outdoor Plug S Gen3. Efter omstart är `output` false (`initial_state: off`). Ta bort `~/.config/mosquitto_sub` efteråt.
+**Open test case for scheduling (slice 2):** the plug's status shows a single timer. A `toggle_after` therefore probably replaces the `auto_off` timer, so that the 8 h cap does not apply while a `toggle_after` is active. This is tested before the scheduler is built.
 
-**Öppet testfall för app-fasen:** pluggens status visar en enda timer. Ett `toggle_after` ersätter därför troligen `auto_off`-timern, så att 8 h-taket inte gäller medan ett `toggle_after` är aktivt. Det testas innan schemaläggaren byggs.
+## Finding the router's DHCP pool (before static IP)
 
-## Hitta routerns DHCP-pool (innan statisk IP)
+The static address must be **outside** the router's DHCP pool. In the MR200's web interface: **Advanced → Network → DHCP Server**. The pool is shown as a start and end address. Pick an address outside the range, in the same subnet as the gateway.
 
-Den statiska adressen måste ligga **utanför** routerns DHCP-pool. I MR200:ns webbgränssnitt: **Advanced → Network → DHCP Server**. Poolen visas som start- och slutadress. Välj en adress utanför intervallet, i samma subnät som gatewayen.
+## Deployment at the club (first test of static IP)
 
-## Driftsättning i klubben (första testet av statisk IP)
+Static IP has not been tried at home; the first test happens on site, where the Pi sits on `eth0`. Prepare and bring:
 
-Statisk IP har inte provats hemma; första testet sker på plats, där Pi:n sitter på `eth0`. Förbered och ta med:
+- a micro-HDMI cable and a keyboard as a fallback. Windows cannot read the card's ext4 partition, so a faulty network configuration cannot be fixed from there.
+- the address you intend to use, outside the router's DHCP pool (see the section above).
 
-- micro-HDMI-kabel och tangentbord som reserv. Windows kan inte läsa kortets ext4-partition, så en felaktig nätverkskonfiguration går inte att rätta därifrån.
-- adressen du tänker använda, utanför routerns DHCP-pool (se avsnittet ovan).
+On site:
 
-På plats:
+1. Log in over the Tailscale address (100.x), which survives the address change on the LAN.
+2. Run `sudo /opt/motorvarmare/provision/set-static-ip.sh <ip/prefix> <gateway> [dns]` and confirm with ENTER within 5 minutes. Without confirmation the change is reverted automatically.
+3. Check with `ip -4 addr show eth0`, reboot the Pi and verify that it answers on the new address and via Tailscale.
+4. Point the plugs at the new address (MQTT server `<ip>:1883`).
+5. If something fails: `sudo /opt/motorvarmare/provision/set-static-ip.sh --remove` goes back to DHCP.
 
-1. Logga in över Tailscale-adressen (100.x), som överlever adressbytet på LAN.
-2. Kör `sudo /opt/motorvarmare/provision/set-static-ip.sh <ip/prefix> <gateway> [dns]` och bekräfta med ENTER inom 5 minuter. Utan bekräftelse återställs ändringen automatiskt.
-3. Kontrollera med `ip -4 addr show eth0`, starta om Pi:n och verifiera att den svarar på den nya adressen och via Tailscale.
-4. Peka om pluggarna på den nya adressen (MQTT-server `<ip>:1883`).
-5. Misslyckas något: `sudo /opt/motorvarmare/provision/set-static-ip.sh --remove` går tillbaka till DHCP.
+## Hardware verification of slice 1
+
+Run when slice 1 is deployed (the admin and widget passwords are in the password manager).
+
+Note: recorded traffic from a real plug is in `tests/fixtures/shelly/` (see the README there). `<prefix>/online` is retained, so `core` sees all connected plugs immediately after a restart.
+
+1. Discovery, adopt, rename, order and removal from admin (`/login`, then `/admin`).
+2. Control from the widget and from admin. Check that the plug turns off after `auto_off_delay`.
+3. Temporarily turn off `auto_off` on a plug: within a few seconds admin warns, and the widget's confirmation box says "Does not turn off automatically". `core` does not turn it back on; turn it on again in the plug's web interface, rename the plug in admin (a rename reapplies the whole desired configuration), or remove and adopt it.
+4. Embed the widget in Google Sites ("Embed" → URL). Deferred until installation at the club after slice 3 (2026-11-30):
+   - Read the whole chain of frames and their origins in the browser's developer tools. If it deviates from the default list in `WEB_FRAME_ANCESTORS` (see the spec), report it as a change to the spec, and put the new value in `web_env()` in `provision.sh`. `/etc/motorvarmare/web.env` is rewritten on every run, so a hand-edited line disappears.
+   - Read the iframe's `sandbox` attribute. If `allow-same-origin` is missing, the widget's origin becomes `null`, and CORS is then required for `fetch` against `/api/`. In that case it is a change to the spec.
+   - Test in Chrome, Safari (macOS/iOS) and Android, including whether the password manager fills in the field in the iframe.
+5. The Funnel address from a mobile network: widget, login and admin. Check in journald (`journalctl -u motorvarmare-web`) that the lockout logs the visitor's IP, not `127.0.0.1`.
+6. Admin login and an admin command (e.g. rename a plug) succeed over the Funnel address, with no 403. This verifies that `Host` matches `Origin` behind Funnel.
+7. Unplug a plug: "No contact" within 90 s.

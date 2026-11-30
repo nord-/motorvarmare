@@ -1,0 +1,7 @@
+python3-starlette
+python3-uvicorn
+python3-paho-mqtt
+python3-jinja2
+python3-argon2
+python3-itsdangerous
+python3-python-multipart

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Validering av authorized_keys inför SSH-härdning.
+# Validation of authorized_keys before SSH hardening.
 
-# authorized_keys_valid FILE: 0 om filen finns, har minst en nyckelrad och varje
-# rad som inte är tom eller en kommentar godkänns av ssh-keygen.
+# authorized_keys_valid FILE: 0 if the file exists, has at least one key line and every
+# line that is not empty or a comment is accepted by ssh-keygen.
 authorized_keys_valid() {
   local file=$1 line keys=0
   [[ -f $file ]] || return 1

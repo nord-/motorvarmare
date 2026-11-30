@@ -1,0 +1,23 @@
+[Unit]
+Description=Engine heater control: core (MQTT to the plugs)
+After=mosquitto.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=motorvarmare-core
+Environment=PYTHONPATH=/opt/motorvarmare/src
+EnvironmentFile=/etc/motorvarmare/core.env
+LoadCredentialEncrypted=mqtt-password:/etc/credstore.encrypted/motorvarmare-core.mqtt-password
+ExecStart=/usr/bin/python3 -m motorvarmare.core
+StateDirectory=motorvarmare
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+MemoryMax=150M
+
+[Install]
+WantedBy=multi-user.target
