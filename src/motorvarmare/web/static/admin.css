@@ -1,0 +1,55 @@
+/* Styles for the admin and login pages. Colours and sizes from the admin.html mockup. */
+* { box-sizing: border-box; }
+body { margin: 0; padding: 16px; background: #f5f7fa; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #1f2933; }
+[hidden] { display: none !important; }
+
+.ad { background: #f5f7fa; border: 1px solid #d9dee3; border-radius: 8px; font-size: 13px; overflow: hidden; }
+.ad .top { display: flex; justify-content: space-between; align-items: center; background: #1f2933; color: #fff; padding: 10px 14px; }
+.ad .top b { font-size: 14px; }
+.ad .top a { color: #cbd2d9; font-size: 12px; cursor: pointer; }
+/* minmax(0, 1fr): without it the column grows to the table's width, and .ad clips it
+   instead of letting .scroll scroll sideways on narrow screens. */
+.ad .body { padding: 12px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.ad h5 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #52606d; }
+.panel { background: #fff; border: 1px solid #e4e7eb; border-radius: 8px; padding: 10px; }
+.panel p { margin: 4px 0; }
+.scroll { overflow-x: auto; }
+
+.pwr { --s: 30px; width: var(--s); height: var(--s); border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; border: none; padding: 0; vertical-align: middle; cursor: pointer; }
+.pwr svg { width: 50%; height: 50%; fill: none; stroke: #fff; stroke-width: 2.6; stroke-linecap: round; }
+.pwr.on { background: #1ea5d6; box-shadow: 0 0 0 3px rgba(30, 165, 214, .25); }
+.pwr.off { background: #5f6b76; }
+.pwr.nc { background: #fff; border: 2px dashed #c4cbd2; cursor: default; }
+.pwr.nc svg { stroke: #c4cbd2; }
+.pwr:disabled { cursor: default; opacity: .6; }
+
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; font-size: 11px; color: #7b8794; font-weight: 600; padding: 4px 6px; border-bottom: 1px solid #e4e7eb; white-space: nowrap; }
+td { padding: 6px; border-bottom: 1px solid #f0f2f4; vertical-align: middle; }
+tr.dragging { opacity: .4; }
+td.act { white-space: nowrap; }
+td.act .btn + .btn { margin-left: 4px; }
+.confirm-text { margin-right: 8px; }
+.mono { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: #52606d; }
+.ok { color: #2b8a3e; }
+.bad { color: #c92a2a; }
+.muted { color: #9aa5b1; }
+input.nm { width: 110px; padding: 3px 6px; border: 1px solid #c4cbd2; border-radius: 4px; font-size: 13px; font-weight: 600; }
+.handle { color: #9aa5b1; cursor: grab; user-select: none; }
+
+.btn { padding: 4px 10px; border-radius: 5px; border: none; background: #1ea5d6; color: #fff; font-weight: 600; font-size: 12px; cursor: pointer; }
+.btn.sec { background: #fff; color: #52606d; border: 1px solid #c4cbd2; }
+.btn:disabled { opacity: .6; cursor: default; }
+
+.disc { display: grid; gap: 8px; }
+.disc:empty { display: none; }
+.new { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; background: #fff8e6; border: 1px solid #f0c36d; border-radius: 8px; padding: 8px 10px; }
+.sys { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: #52606d; }
+.errbar { padding: 8px 10px; border-radius: 6px; background: #fff0f0; border: 1px solid #f5b5b5; color: #c92a2a; font-weight: 600; }
+
+/* Login */
+.login-box { max-width: 320px; margin: 15vh auto 0; display: grid; gap: 10px; background: #fff; border: 1px solid #d9dee3; border-radius: 8px; padding: 16px; }
+.login-box h1 { margin: 0 0 4px; font-size: 16px; }
+.login-box input { padding: 6px 8px; border: 1px solid #c4cbd2; border-radius: 4px; font-size: 14px; }
+.login-box .btn { padding: 7px 10px; font-size: 13px; }
+.login-box .err { font-size: 12px; color: #c92a2a; }
