@@ -1,0 +1,121 @@
+import json
+from datetime import UTC, datetime
+
+import pytest
+
+from motorvarmare import contracts as c
+
+STATE_EXAMPLE = {
+    "v": 1,
+    "published_at": "2026-11-29T07:41:03Z",
+    "plugs": [{
+        "id": "a1b2c3d4", "name": "SE-ABC", "reachable": True, "output": True,
+        "apower": 512.3, "low_power": False,
+        "auto_off_ok": True, "auto_off_delay": 28800,
+        "auto_off_at": "2026-11-29T13:32:00Z",
+        "next_on_at": None,
+        "rssi": -61, "last_seen": "2026-11-29T07:41:01Z", "fw": "1.4.4",
+    }],
+    "discovered": [{
+        "prefix": "shellyoutdoorsg3-e4b063d7c0a1", "model": "S3PL-30116EU",
+        "first_seen": "2026-11-29T07:12:00Z",
+    }],
+}
+
+
+def test_state_round_trip():
+    raw = json.dumps(STATE_EXAMPLE).encode()
+    state = c.decode_state(raw)
+    assert state.plugs[0].auto_off_at == datetime(2026, 11, 29, 13, 32, tzinfo=UTC)
+    assert state.plugs[0].next_on_at is None
+    assert json.loads(c.encode(state)) == STATE_EXAMPLE
+
+
+def test_state_accepts_nulls_for_unreachable_plug():
+    ex = json.loads(json.dumps(STATE_EXAMPLE))
+    for k in ("output", "apower", "auto_off_at", "auto_off_ok", "rssi"):
+        ex["plugs"][0][k] = None
+    ex["plugs"][0]["reachable"] = False
+    state = c.decode_state(json.dumps(ex).encode())
+    assert state.plugs[0].output is None
+    assert json.loads(c.encode(state)) == ex
+
+
+def test_config_round_trip_keeps_order():
+    cfg = c.Config(
+        plugs=(c.PlugConfig("b", "p-b", "p-b", "B"), c.PlugConfig("a", "p-a", "p-a", "A")),
+        low_power=c.LowPower(15, 30),
+    )
+    back = c.decode_config(c.encode(cfg))
+    assert back == cfg
+    assert [p.id for p in back.plugs] == ["b", "a"]
+    assert json.loads(c.encode(cfg))["v"] == 1
+
+
+def test_unknown_version_rejected():
+    with pytest.raises(c.ContractError):
+        c.decode_config(b'{"v":2,"plugs":[],"low_power":{"watts":20,"seconds":60}}')
+    with pytest.raises(c.ContractError):
+        c.decode_reply(b'{"ok":true}')
+
+
+@pytest.mark.parametrize("raw", [b"inte json", b"[]", b'{"v":1}', b'{"v":1,"plugs":"x"}'])
+def test_garbage_gives_contract_error(raw):
+    for decode in (c.decode_config, c.decode_state, c.decode_command, c.decode_reply):
+        with pytest.raises(c.ContractError):
+            decode(raw)
+
+
+def cmd(**kw):
+    d = {"v": 1, "id": "x", "sent_at": "2026-11-29T07:41:03Z"}
+    d.update(kw)
+    return json.dumps(d).encode()
+
+
+def test_command_requires_fields_per_action():
+    assert c.decode_command(cmd(action="on", plug="p")).plug == "p"
+    assert c.decode_command(cmd(action="rename", plug="p", name="N")).name == "N"
+    assert c.decode_command(cmd(action="reorder", order=["a", "b"])).order == ("a", "b")
+    assert c.decode_command(cmd(action="adopt", prefix="x", name="N")).prefix == "x"
+    for bad in (
+        cmd(action="on"),
+        cmd(action="rename", plug="p"),
+        cmd(action="reorder"),
+        cmd(action="reorder", order="ab"),
+        cmd(action="adopt", prefix="x"),
+        cmd(action="remove"),
+        cmd(action="explode", plug="p"),
+        cmd(action="on", plug=5),
+    ):
+        with pytest.raises(c.ContractError):
+            c.decode_command(bad)
+
+
+def test_command_encodes_only_fields_of_action():
+    command = c.Command("i", datetime(2026, 11, 29, 7, 41, 3, tzinfo=UTC), "on", plug="p")
+    assert json.loads(c.encode(command)) == {
+        "v": 1, "id": "i", "sent_at": "2026-11-29T07:41:03Z", "action": "on", "plug": "p"}
+    assert c.decode_command(c.encode(command)) == command
+
+
+def test_iso_format():
+    assert c.to_iso(datetime(2026, 11, 29, 7, 41, 3, tzinfo=UTC)) == "2026-11-29T07:41:03Z"
+    assert c.from_iso("2026-11-29T07:41:03Z") == datetime(2026, 11, 29, 7, 41, 3, tzinfo=UTC)
+    with pytest.raises(c.ContractError):
+        c.from_iso("igår")
+
+
+def test_reply_error_message_from_table():
+    r = c.Reply.error_of("unreachable")
+    assert (r.ok, r.error, r.message) == (False, "unreachable", "The plug has no contact")
+    assert c.ERROR_MESSAGES["timeout"] == "The plug did not respond"
+    assert set(c.ERROR_MESSAGES) == {
+        "invalid", "unknown_plug", "unreachable", "timeout", "stale", "internal"}
+    assert c.Reply.error_of("internal", "error from plug").message == "error from plug"
+    assert json.loads(c.encode(c.Reply(ok=True))) == {"v": 1, "ok": True}
+    assert c.decode_reply(c.encode(r)) == r
+
+
+def test_topics():
+    assert c.reply_topic("abc") == "motorvarmare/reply/abc"
+    assert c.TOPIC_STATE == "motorvarmare/state"
