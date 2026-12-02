@@ -30,7 +30,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from zoneinfo import ZoneInfo
 
 import paho.mqtt.client as mqtt
 
@@ -44,6 +46,10 @@ ON_WATTS = 512.3
 VOLTAGE = 231.6
 STATUS_INTERVAL = 60.0
 QOS = 1
+TZ = ZoneInfo("Europe/Stockholm")
+FACTORY_JOB = {"id": 1, "enable": True, "timespec": "0 0 0 * * 0,1,2,3,4,5,6",
+               "calls": [{"method": "Shelly.Update", "params": {"stage": "stable"},
+                          "origin": "shelly_service"}]}
 
 
 def read_env_file(path: str) -> dict[str, str]:
@@ -92,6 +98,11 @@ class SimPlug:
         self.source = "init"
         self.timer_started_at: float | None = None
         self.timer_duration: float | None = None
+        self.timer_type: str | None = None
+        self.jobs: list[dict] = [copy.deepcopy(FACTORY_JOB)]
+        self._job_created: dict[int, datetime] = {}
+        self._schedule_rev = 0
+        self._last_fire: datetime | None = None
         # Near-factory configuration that deviates from what `core` wants.
         self.config = {
             "ble": {"enable": True, "rpc": {"enable": True}},
@@ -100,7 +111,7 @@ class SimPlug:
                      "user": "shelly", "topic_prefix": self.prefix, "rpc_ntf": False,
                      "status_ntf": False, "use_client_cert": False, "enable_rpc": True,
                      "enable_control": True},
-            "switch:0": {"id": 0, "name": None, "initial_state": "restore_last",
+            "switch:0": {"id": 0, "name": None, "initial_state": "off",
                          "auto_on": False, "auto_on_delay": 60.0, "auto_off": True,
                          "auto_off_delay": 3600.0, "power_restore_delay_enable": False,
                          "power_restore_delay": 60.0, "power_limit": 2500,
@@ -108,7 +119,8 @@ class SimPlug:
                          "current_limit": 12.0, "reverse": False,
                          "counts": {"enable": True, "power_thr": 100}},
             "sys": {"device": {"name": None, "mac": self.mac, "fw_id": FW_ID,
-                               "discoverable": True}},
+                               "discoverable": True},
+                    "location": {"tz": None}},
             "wifi": {"ap": {"ssid": f"ShellyOutdoorSG3-{self.mac}", "is_open": False,
                             "enable": True},
                      "sta": {"ssid": "hangar-ssid", "is_open": False, "enable": True,
@@ -203,7 +215,7 @@ class SimPlug:
         status = {"id": 0, "source": self.source, "tag": None, "output": self.output}
         if self.output and self.timer_started_at is not None:
             status.update({"timer_started_at": self.timer_started_at,
-                           "timer_duration": self.timer_duration, "timer_type": "auto_off"})
+                           "timer_duration": self.timer_duration, "timer_type": self.timer_type})
         apower = self._apower()
         status.update({
             "apower": apower, "voltage": VOLTAGE, "freq": 50.0,
@@ -229,7 +241,7 @@ class SimPlug:
                     "last_sync_ts": int(self._booted), "uptime": int(now - self._booted),
                     "ram_size": 272496, "ram_free": 142492, "ram_min_free": 115228,
                     "fs_size": 917504, "fs_free": 425984, "cfg_rev": 18, "kvs_rev": 0,
-                    "schedule_rev": 1, "webhook_rev": 0, "btrelay_rev": 0, "bthc_rev": 0,
+                    "schedule_rev": self._schedule_rev, "webhook_rev": 0, "btrelay_rev": 0, "bthc_rev": 0,
                     "available_updates": {}, "reset_reason": 3, "backup": {},
                     "default_config": {"exists": False}, "utc_offset": 0},
             "wifi": {"sta_ip": "192.0.2.10", "status": "got ip", "ssid": "hangar-ssid",
@@ -259,6 +271,7 @@ class SimPlug:
 
     def tick(self) -> None:
         with self._lock:
+            self.fire_due_jobs(datetime.now(TZ))
             if self._talks() and time.monotonic() >= self._next_status:
                 self._publish_status()
 
@@ -269,24 +282,27 @@ class SimPlug:
             return float(self._auto_off_seconds)
         return float(self.config["switch:0"]["auto_off_delay"])
 
-    def _set_output(self, on: bool, source: str) -> None:
+    def _set_output(self, on: bool, source: str, toggle_after: float | None = None) -> None:
         self.output = on
         self.source = source
         self._timer_gen += 1
-        if on and self.config["switch:0"]["auto_off"]:
+        if on and (toggle_after is not None or self.config["switch:0"]["auto_off"]):
             # `Switch.Set on:true` on a plug that is already on restarts the timer (the recording).
-            delay = self._auto_off_delay()
+            # `toggle_after` replaces the `auto_off` timer while it is active.
+            delay = float(toggle_after) if toggle_after is not None else self._auto_off_delay()
+            self.timer_type = "toggle_after" if toggle_after is not None else "auto_off"
             self.timer_started_at = round(time.time(), 2)
             self.timer_duration = delay
             timer = threading.Timer(delay, self._expire, args=(self._timer_gen,))
             timer.daemon = True
             timer.start()
         else:
+            self.timer_type = None
             self.timer_started_at = None
             self.timer_duration = None
         self._notify({"output": on, "source": source, "timer_duration": self.timer_duration,
                       "timer_started_at": self.timer_started_at,
-                      "timer_type": "auto_off" if self.timer_started_at else None})
+                      "timer_type": self.timer_type})
 
     def _expire(self, generation: int) -> None:
         with self._lock:
@@ -319,12 +335,34 @@ class SimPlug:
                 if not isinstance(on, bool):
                     raise RpcError(-103, "Missing required argument 'on'!")
                 was_on = self.output
-                self._set_output(on, "MQTT")
+                toggle_after = params.get("toggle_after")
+                if toggle_after is not None and (isinstance(toggle_after, bool)
+                                                 or not isinstance(toggle_after, (int, float))
+                                                 or toggle_after <= 0):
+                    raise RpcError(-103, "Invalid argument 'toggle_after'!")
+                self._set_output(on, "MQTT", toggle_after)
                 return {"was_on": was_on}
             self._set_config("switch:0", params)
             if self.mode == "auto_off_off":
                 self.config["switch:0"]["auto_off"] = False
             return {"restart_required": False}
+        if method == "Schedule.List":
+            return {"jobs": copy.deepcopy(self.jobs), "rev": self._schedule_rev}
+        if method == "Schedule.Create":
+            job_id = max((j["id"] for j in self.jobs), default=0) + 1
+            self.jobs.append({"id": job_id, **copy.deepcopy(params)})
+            # Creation time on the same clock `fire_due_jobs` is driven by.
+            self._job_created[job_id] = self._last_fire or datetime.now(TZ)
+            self._schedule_rev += 1
+            return {"id": job_id, "rev": self._schedule_rev}
+        if method == "Schedule.Delete":
+            before = len(self.jobs)
+            self.jobs = [j for j in self.jobs if j["id"] != params.get("id")]
+            if len(self.jobs) == before:
+                raise RpcError(-105, f"Argument 'id', value {params.get('id')} not found!")
+            self._job_created.pop(params.get("id"), None)
+            self._schedule_rev += 1
+            return {"rev": self._schedule_rev}
         sections = {"MQTT.SetConfig": "mqtt", "Cloud.SetConfig": "cloud",
                     "BLE.SetConfig": "ble", "WiFi.SetConfig": "wifi", "Sys.SetConfig": "sys"}
         if method in sections:
@@ -346,12 +384,45 @@ class SimPlug:
             if self.config["switch:0"]["initial_state"] != "restore_last":
                 self._timer_gen += 1
                 self.output = self.config["switch:0"]["initial_state"] == "on"
-                self.timer_started_at = self.timer_duration = None
+                self.timer_started_at = self.timer_duration = self.timer_type = None
             self.source = "init"
             self._booted = time.time()
         time.sleep(0.5)
         if self.mode != "offline":
             self.connect()
+
+    # --- schedule -------------------------------------------------------------------------
+
+    @staticmethod
+    def _job_time(timespec: str) -> datetime | None:
+        """The one-off time of a 7-field `s m h D M * YYYY` timespec, else None."""
+        fields = timespec.split()
+        if len(fields) != 7:
+            return None
+        try:
+            sec, minute, hour, day, month, _, year = (int(f) if f != "*" else 0 for f in fields)
+            return datetime(year, month, day, hour, minute, sec, tzinfo=TZ)
+        except ValueError:
+            return None
+
+    def fire_due_jobs(self, now: datetime) -> None:
+        """Run enabled one-off jobs due in (previous call or job creation, now]."""
+        with self._lock:
+            previous, self._last_fire = self._last_fire, now
+            for job in list(self.jobs):
+                at = self._job_time(job.get("timespec", ""))
+                if at is None or not job.get("enable"):
+                    continue
+                since = self._job_created.get(job["id"])
+                if previous is not None and (since is None or previous > since):
+                    since = previous
+                if (since is not None and at <= since) or at > now:
+                    continue
+                for call in job.get("calls", []):
+                    if call.get("method") == "Switch.Set":
+                        params = call.get("params", {})
+                        self._set_output(bool(params.get("on")), "loopback",
+                                         params.get("toggle_after"))
 
     # --- control ------------------------------------------------------------------------
 
@@ -373,6 +444,7 @@ class SimPlug:
             return {"prefix": self.prefix, "device_id": self.device_id, "mode": self.mode,
                     "connected": self.connected, "connects": self.connects,
                     "output": self.output, "apower": self._apower(),
+                    "jobs": copy.deepcopy(self.jobs),
                     "config": copy.deepcopy(self.config)}
 
 
