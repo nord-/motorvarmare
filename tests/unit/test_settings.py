@@ -104,12 +104,20 @@ def test_plug_auto_off_seconds_setting(tmp_path):
     env = {"MQTT_HOST": "h", "MQTT_USER": "core",
            "CREDENTIALS_DIRECTORY": creds(tmp_path, mqtt_password="pw")}
     assert CoreSettings.from_env(env).plug_auto_off_seconds == 28800
-    env["PLUG_AUTO_OFF_SECONDS"] = "7200"
-    assert CoreSettings.from_env(env).plug_auto_off_seconds == 7200
+    env["PLUG_AUTO_OFF_SECONDS"] = "21600"
+    assert CoreSettings.from_env(env).plug_auto_off_seconds == 21600
     for bad in ("0", "-5", "abc", "nan", "inf", "-inf"):
         env["PLUG_AUTO_OFF_SECONDS"] = bad
         with pytest.raises(SettingsError, match="PLUG_AUTO_OFF_SECONDS"):
             CoreSettings.from_env(env)
+
+
+def test_auto_off_shorter_than_window_refused(tmp_path):
+    env = {"MQTT_HOST": "h", "MQTT_USER": "core",
+           "CREDENTIALS_DIRECTORY": creds(tmp_path, mqtt_password="pw"),
+           "PLUG_AUTO_OFF_SECONDS": "21599"}
+    with pytest.raises(SettingsError, match="PLUG_AUTO_OFF_SECONDS"):
+        CoreSettings.from_env(env)
 
 
 @pytest.mark.parametrize("bad", ["nan", "inf", "-inf", "0"])

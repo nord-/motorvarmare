@@ -136,3 +136,26 @@ def test_failed_save_leaves_registry_unchanged(env, monkeypatch):
         reg.adopt("pfx-a", "A")
     assert reg.plugs == {} and reg.config == Config()
     assert discovery.get("pfx-a") is not None
+
+
+def test_book_saves_departure_and_survives_reload(env, tmp_path, clock):
+    from datetime import timedelta
+    _, discovery, store, reg, factory = env
+    discover(discovery, "a")
+    pc = reg.adopt("pfx-a", "A")
+    dep = clock.now() + timedelta(hours=8)
+    reg.book(pc.id, dep)
+    assert reg.plugs[pc.id].config.departure_at == dep
+    assert reg.state().plugs[0].id == pc.id
+    reloaded = Registry(ConfigStore(tmp_path / "config.json"), clock, factory, discovery)
+    assert reloaded.plugs[pc.id].config.departure_at == dep
+    reg.book(pc.id, None)
+    assert reg.plugs[pc.id].config.departure_at is None
+    assert store.load().plugs[0].departure_at is None
+
+
+def test_book_unknown_plug(env):
+    reg = env[3]
+    with pytest.raises(RegistryError) as e:
+        reg.book("nope", None)
+    assert e.value.code == "unknown_plug"

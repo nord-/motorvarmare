@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from motorvarmare.booking import WINDOW_SECONDS
+
 DEFAULT_FRAME_ANCESTORS = (
     "https://sites.google.com https://*.googleusercontent.com "
     "https://flygklubben.nu https://www.flygklubben.nu"
@@ -83,6 +85,11 @@ class CoreSettings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "CoreSettings":
+        auto_off = _optional(env, "PLUG_AUTO_OFF_SECONDS", 28800, _seconds)
+        if auto_off < WINDOW_SECONDS:
+            raise SettingsError(
+                f"PLUG_AUTO_OFF_SECONDS ({auto_off:g}) is shorter than the "
+                f"{WINDOW_SECONDS} s heating window")
         return cls(
             mqtt_host=_required(env, "MQTT_HOST"),
             mqtt_port=_optional(env, "MQTT_PORT", 1883, _port),
@@ -92,7 +99,7 @@ class CoreSettings:
             plug_silence_seconds=_optional(env, "PLUG_SILENCE_SECONDS", 60, _seconds),
             plug_reply_seconds=_optional(env, "PLUG_REPLY_SECONDS", 30, _seconds),
             state_publish_seconds=_optional(env, "STATE_PUBLISH_SECONDS", 30, _seconds),
-            plug_auto_off_seconds=_optional(env, "PLUG_AUTO_OFF_SECONDS", 28800, _seconds),
+            plug_auto_off_seconds=auto_off,
         )
 
 

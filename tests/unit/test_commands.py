@@ -294,3 +294,161 @@ def test_publish_failure_still_ok_for_on_and_config_change(env):
     assert env.status(pid).output is True
     assert run(handler.handle(env.cmd("rename", "p2", plug=pid, name="Ny"))) == Reply(ok=True)
     assert env.registry.plugs[pid].config.name == "Ny"
+
+
+# --- book ---
+
+def dep(env, **delta):
+    return env.clock.now() + timedelta(**delta)
+
+
+def book(env, pid, departure, id_="b1"):
+    return run(env.handler.handle(env.cmd("book", id_, plug=pid, departure_at=departure)))
+
+
+def test_book_before_window_saves_without_rpc(env):
+    pid = env.adopt("a")
+    d = dep(env, hours=8)
+    assert book(env, pid, d) == Reply(ok=True)
+    assert env.rpc.calls == []
+    plug = env.registry.plugs[pid]
+    assert plug.config.departure_at == d
+    assert plug.start_confirmed is False
+    assert env.published == [True]
+
+
+def test_book_inside_margin_switches_on(env):
+    pid = env.adopt("a")
+    assert book(env, pid, dep(env, hours=5, minutes=1)).ok
+    assert env.rpc.calls == [("pfx-a", "Switch.Set",
+                              {"id": 0, "on": True, "toggle_after": 21660}, "shelly-a")]
+    assert env.registry.plugs[pid].start_confirmed is True
+    assert env.status(pid).output is True
+
+
+def test_book_toggle_after_capped_at_auto_off(env):
+    pid = env.adopt("a")
+    handler = CommandHandler(env.registry, env.rpc, env.clock, env.publish, rpc_timeout=0.05,
+                             auto_off_seconds=21600)
+    run(handler.handle(env.cmd("book", plug=pid, departure_at=dep(env, hours=5, minutes=1))))
+    assert env.rpc.calls[0][2]["toggle_after"] == 21600
+
+
+def test_book_inside_window_toggle_after_is_time_left(env):
+    pid = env.adopt("a")
+    assert book(env, pid, dep(env, hours=2)).ok
+    assert env.rpc.calls[0][2] == {"id": 0, "on": True, "toggle_after": 10800}
+
+
+def test_book_past_and_beyond_horizon_invalid_with_message(env):
+    pid = env.adopt("a")
+    past = book(env, pid, dep(env, minutes=-1), "b1")
+    assert past.error == "invalid" and past.message
+    far = book(env, pid, dep(env, days=9), "b2")
+    assert far == Reply.error_of("invalid", "Pick a departure within 7 days")
+    assert env.rpc.calls == [] and env.registry.plugs[pid].config.departure_at is None
+
+
+def test_book_unknown_plug(env):
+    assert book(env, "nope", dep(env, hours=8)) == Reply.error_of("unknown_plug")
+
+
+def test_book_unreachable_when_switch_needed_saves_nothing(env):
+    pid = env.adopt("a")
+    env.registry.plugs[pid].on_online(False)
+    assert book(env, pid, dep(env, hours=2)) == Reply.error_of("unreachable")
+    assert env.registry.plugs[pid].config.departure_at is None
+    assert env.published == []
+
+
+def test_book_timeout_and_rpc_failure_save_nothing(env):
+    pid = env.adopt("a")
+    env.rpc.error = RpcTimeout()
+    assert book(env, pid, dep(env, hours=2), "b1") == Reply.error_of("timeout")
+    env.rpc.error = RpcFailed("boom")
+    assert book(env, pid, dep(env, hours=2), "b2") == Reply.error_of("internal", "boom")
+    assert env.registry.plugs[pid].config.departure_at is None
+
+
+def test_book_unreachable_when_no_switch_needed_saves(env):
+    pid = env.adopt("a")
+    env.registry.plugs[pid].on_online(False)
+    d = dep(env, hours=8)
+    assert book(env, pid, d) == Reply(ok=True)
+    assert env.registry.plugs[pid].config.departure_at == d
+
+
+def test_remove_inside_running_window_switches_off(env):
+    pid = env.adopt("a")
+    assert book(env, pid, dep(env, hours=2), "b1").ok
+    env.rpc.calls.clear()
+    assert book(env, pid, None, "b2").ok
+    assert env.rpc.calls[0][2] == {"id": 0, "on": False}
+    assert env.registry.plugs[pid].config.departure_at is None
+    assert env.status(pid).output is False
+
+
+def test_move_running_booking_into_its_own_window_sends_single_on(env):
+    pid = env.adopt("a")
+    assert book(env, pid, dep(env, hours=2), "b1").ok
+    env.rpc.calls.clear()
+    assert book(env, pid, dep(env, hours=3), "b2").ok
+    assert [c[2] for c in env.rpc.calls] == [{"id": 0, "on": True, "toggle_after": 14400}]
+
+
+def test_move_running_booking_to_later_switches_off(env):
+    pid = env.adopt("a")
+    assert book(env, pid, dep(env, hours=2), "b1").ok
+    env.rpc.calls.clear()
+    assert book(env, pid, dep(env, hours=8), "b2").ok
+    assert [c[2] for c in env.rpc.calls] == [{"id": 0, "on": False}]
+    assert env.registry.plugs[pid].start_confirmed is False
+
+
+def test_book_clears_guard_at_and_confirmation(env):
+    pid = env.adopt("a")
+    plug = env.registry.plugs[pid]
+    plug.guard_at = dep(env, minutes=1)
+    plug.start_confirmed = True
+    plug.schedule_synced = True
+    plug.next_on_at = dep(env, hours=1)
+    assert book(env, pid, dep(env, hours=8)).ok
+    assert plug.guard_at is None and plug.start_confirmed is False
+    assert plug.schedule_synced is None and plug.next_on_at is None
+
+
+def test_book_calls_booked_hook(env):
+    pid = env.adopt("a")
+    seen = []
+
+    async def publish(config_changed):
+        seen.append("publish")
+
+    handler = CommandHandler(env.registry, env.rpc, env.clock, publish, rpc_timeout=0.05,
+                             booked=lambda p: seen.append(("booked", p.config.id)))
+    run(handler.handle(env.cmd("book", plug=pid, departure_at=dep(env, hours=8))))
+    assert seen == [("booked", pid), "publish"]
+
+
+def test_book_commands_run_one_at_a_time(env):
+    pid = env.adopt("a")
+    handler = CommandHandler(env.registry, env.rpc, env.clock, env.publish, rpc_timeout=5)
+
+    async def main():
+        env.rpc.gate = asyncio.Event()
+        a = asyncio.create_task(handler.handle(
+            env.cmd("book", "b1", plug=pid, departure_at=dep(env, hours=2))))
+        await asyncio.sleep(0.01)
+        assert handler.booking_in_progress(pid)
+        b = asyncio.create_task(handler.handle(
+            env.cmd("book", "b2", plug=pid, departure_at=None)))
+        await asyncio.sleep(0.01)
+        assert len(env.rpc.calls) == 1 and not b.done()
+        env.rpc.gate.set()
+        await asyncio.gather(a, b)
+        assert not handler.booking_in_progress(pid)
+
+    run(main())
+    # the second book saw the first as the old, running booking and switched off
+    assert [c[2]["on"] for c in env.rpc.calls] == [True, False]
+    assert env.registry.plugs[pid].config.departure_at is None

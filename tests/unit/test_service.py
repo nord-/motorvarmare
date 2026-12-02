@@ -1,8 +1,12 @@
 """CoreService with a fake MQTT factory: start, routing and publishing."""
 
 import asyncio
+import contextlib
 import json
+import logging
 import random
+from dataclasses import replace
+from datetime import timedelta
 
 import paho.mqtt.client as mqtt
 
@@ -36,11 +40,11 @@ def _recorded_result(method: str) -> dict:
 def matching_config(name: str = "Flyg 1", **overrides) -> dict:
     config = {
         "mqtt": {"enable": True, "status_ntf": True, "rpc_ntf": True},
-        "switch:0": _recorded_result("Switch.GetConfig"),
+        "switch:0": dict(_recorded_result("Switch.GetConfig"), initial_state="restore_last"),
         "cloud": {"enable": False},
         "ble": {"enable": False},
         "wifi": {"ap": {"enable": False}},
-        "sys": {"device": {"name": name}},
+        "sys": {"device": {"name": name}, "location": {"tz": "Europe/Stockholm"}},
     }
     config.update(overrides)
     return config
@@ -155,6 +159,7 @@ RESULTS = {
     "Shelly.GetDeviceInfo": _recorded_result("Shelly.GetDeviceInfo"),
     "Shelly.GetStatus": status_result(False),
     "Shelly.GetConfig": matching_config(),
+    "Schedule.List": {"jobs": [], "rev": 0},
 }
 
 
@@ -189,8 +194,9 @@ def test_online_triggers_info_status_config(tmp_path, clock):
             await settle()
             assert {f["method"] for f in m.requests()} == {
                 "Shelly.GetDeviceInfo", "Shelly.GetStatus", "Shelly.GetConfig"}
-            await h.answer_all(RESULTS)
+            await h.answer_all(RESULTS)  # the schedule is read once the plug has contact
             assert h.service.registry.plugs[PLUG.id].reachable
+            assert "Schedule.List" in [f["method"] for f in m.requests()]
 
             m.deliver(f"{PREFIX}/online", b"false")
             await settle()
@@ -200,7 +206,8 @@ def test_online_triggers_info_status_config(tmp_path, clock):
             await settle()
             frames = m.requests(mark)
             assert sorted(f["method"] for f in frames) == sorted(
-                ["Shelly.GetDeviceInfo", "Shelly.GetStatus", "Shelly.GetConfig"])
+                ["Shelly.GetDeviceInfo", "Shelly.GetStatus", "Shelly.GetConfig",
+                 "Schedule.List"])
             assert all(f["src"] == CORE_CLIENT_ID for f in frames)
             topics = {t for t, _, _ in m.published[mark:] if t.endswith("/rpc")}
             assert topics == {f"{PREFIX}/rpc"}
@@ -448,5 +455,536 @@ def test_lost_config_reply_on_adopt_is_retried(tmp_path, clock, caplog):
                 "Cloud.SetConfig": {}}))
             assert "Cloud.SetConfig" in [f["method"] for f in m.requests()]
             assert PLUG.id not in h.service._config_pending
+
+    asyncio.run(main())
+
+
+# --- sync of bookings to the plug's schedule ---------------------------------------
+
+DEPARTURE = "2026-11-29T20:00:00Z"  # clock starts 07:00Z; window start 15:00Z = 16:00 local
+SPEC = "0 0 16 29 11 * 2026"
+SPEC_21 = "0 0 17 29 11 * 2026"  # departure 21:00Z
+FOREIGN = {"id": 1, "enable": True, "timespec": "0 0 7 * * MON,TUE",
+           "calls": [{"method": "Switch.Set", "params": {"id": 0, "on": True}}]}
+
+
+def core_job(job_id: int, timespec: str = SPEC) -> dict:
+    return {"id": job_id, "enable": True, "timespec": timespec, "calls": [
+        {"method": "Switch.Set",
+         "params": {"id": 0, "on": True, "toggle_after": 21600}}]}
+
+
+class SchedulePlug:
+    """Answers all RPCs; keeps a schedule and can fail or hold chosen methods."""
+
+    def __init__(self, h, jobs=(), fail=(), hold=(), output=False):
+        self.h = h
+        self.output = output
+        self.jobs = list(jobs)
+        self.fail = set(fail)
+        self.hold = set(hold)
+        self.next_id = 100
+
+    def _reply(self, frame, **body):
+        self.h.mqtt.answered.add(frame["id"])
+        reply = {"id": frame["id"], "src": DEVICE_ID, "dst": frame["src"], **body}
+        self.h.mqtt.deliver(CORE_RPC_TOPIC, json.dumps(reply).encode())
+
+    def answer(self) -> int:
+        n = 0
+        for frame in self.h.mqtt.requests():
+            method = frame["method"]
+            if frame["id"] in self.h.mqtt.answered or method in self.hold:
+                continue
+            if method in self.fail:
+                self._reply(frame, error={"code": -1, "message": "boom"})
+            elif method == "Schedule.List":
+                self._reply(frame, result={"jobs": list(self.jobs), "rev": 1})
+            elif method == "Schedule.Create":
+                job = dict(frame["params"], id=self.next_id)
+                self.next_id += 1
+                self.jobs.append(job)
+                self._reply(frame, result={"id": job["id"], "rev": 2})
+            elif method == "Schedule.Delete":
+                self.jobs = [j for j in self.jobs if j["id"] != frame["params"]["id"]]
+                self._reply(frame, result={"rev": 3})
+            elif method == "Switch.Set":
+                self.output = frame["params"]["on"]
+                self._reply(frame, result={"was_on": False})
+            elif method == "Shelly.GetStatus":
+                self._reply(frame, result=status_result(self.output))
+            elif method in RESULTS:
+                self._reply(frame, result=RESULTS[method])
+            else:
+                continue
+            n += 1
+        return n
+
+    async def settle(self):
+        for _ in range(10):
+            await settle()
+            if not self.answer():
+                return
+        await settle()
+
+
+def book(h, clock, departure, cid="book-1"):
+    h.mqtt.deliver(TOPIC_COMMAND, json.dumps(
+        {"v": 1, "id": cid, "sent_at": to_iso(clock.now()), "action": "book",
+         "plug": PLUG.id, "departure_at": departure}).encode())
+
+
+def last_state(h):
+    return decode_state(h.mqtt.retained()[-1][1]).plugs[0]
+
+
+@contextlib.asynccontextmanager
+async def started(tmp_path, clock, **kw):
+    """A connected harness whose plug has answered and is in `SchedulePlug`'s hands."""
+    async with Harness(tmp_path, clock, [PLUG]) as h:
+        sp = SchedulePlug(h, **kw)
+        h.mqtt.connect()
+        await sp.settle()
+        yield h, sp
+
+
+def tick(h, clock, seconds=1.0):
+    clock.advance(seconds)
+    h.service._tick()
+
+
+def test_schedule_synced_none_before_first_attempt(tmp_path, clock):
+    async def main():
+        async with Harness(tmp_path, clock, [PLUG]) as h:
+            plug = h.service.registry.plugs[PLUG.id]
+            assert plug.schedule_synced is None and plug.next_on_at is None
+
+    asyncio.run(main())
+
+
+def test_book_creates_job_and_sets_next_on_at(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock, jobs=[FOREIGN]) as (h, sp):
+            book(h, clock, DEPARTURE)
+            await sp.settle()
+            assert [j["id"] for j in sp.jobs] == [1, 100]
+            assert sp.jobs[-1]["timespec"] == SPEC
+            assert sp.jobs[-1]["calls"][0]["params"]["toggle_after"] == 21600
+            plug = h.service.registry.plugs[PLUG.id]
+            assert plug.schedule_synced is True
+            assert plug.next_on_at == clock.now().replace(hour=15)
+            assert last_state(h).schedule_synced is True
+
+    asyncio.run(main())
+
+
+def test_regained_contact_triggers_sync(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock) as (h, sp):
+            book(h, clock, DEPARTURE)
+            await sp.settle()
+            sp.jobs.clear()  # the plug lost its schedule
+            h.mqtt.deliver(f"{PREFIX}/online", b"false")
+            h.mqtt.deliver(f"{PREFIX}/online", b"true")
+            await sp.settle()
+            tick(h, clock)
+            await sp.settle()
+            assert [j["timespec"] for j in sp.jobs] == [SPEC]
+
+    asyncio.run(main())
+
+
+def test_fired_and_foreign_jobs(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock,
+                              jobs=[FOREIGN, core_job(7, "0 0 1 1 1 * 2026")]) as (h, sp):
+            book(h, clock, DEPARTURE)
+            await sp.settle()
+            assert sorted(j["id"] for j in sp.jobs) == [1, 100]
+
+    asyncio.run(main())
+
+
+def test_failed_create_sets_unsynced_and_retries_after_30_s(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock, fail={"Schedule.Create"}) as (h, sp):
+            book(h, clock, DEPARTURE)
+            await sp.settle()
+            plug = h.service.registry.plugs[PLUG.id]
+            assert plug.schedule_synced is False and plug.next_on_at is None
+            assert last_state(h).schedule_synced is False
+            mark = len(h.mqtt.published)
+            tick(h, clock, 20)
+            await sp.settle()
+            assert "Schedule.List" not in [f["method"] for f in h.mqtt.requests(mark)]
+            sp.fail.clear()
+            tick(h, clock, 11)
+            await sp.settle()
+            assert plug.schedule_synced is True
+            assert [j["timespec"] for j in sp.jobs] == [SPEC]
+
+    asyncio.run(main())
+
+
+def test_refused_schedule_call_warns_once_then_retries_at_debug(tmp_path, clock, caplog):
+    async def main():
+        async with started(tmp_path, clock, fail={"Schedule.Create"}) as (h, sp):
+            caplog.set_level(logging.DEBUG, logger="motorvarmare.core.service")
+            book(h, clock, DEPARTURE)
+            await sp.settle()
+            for _ in range(3):
+                tick(h, clock, 31)
+                await sp.settle()
+            failures = [r for r in caplog.records if "Schedule.Create failed" in r.getMessage()]
+            assert len(failures) >= 3
+            assert [r.levelno for r in failures].count(logging.WARNING) == 1
+            assert all(r.levelno == logging.DEBUG for r in failures[1:])
+
+    asyncio.run(main())
+
+
+def test_failed_pass_for_old_booking_leaves_new_booking_state(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock, hold={"Schedule.Create"}) as (h, sp):
+            book(h, clock, DEPARTURE)
+            await sp.settle()  # the Create is held
+            assert "Schedule.Create" in [f["method"] for f in h.mqtt.requests()]
+            book(h, clock, "2026-11-29T21:00:00Z", cid="book-2")
+            await settle()
+            sp.hold.clear()
+            sp.fail.add("Schedule.Create")
+            await sp.settle()  # the old pass fails now
+            plug = h.service.registry.plugs[PLUG.id]
+            assert plug.schedule_synced is None and plug.next_on_at is None
+            sp.fail.clear()
+            tick(h, clock)
+            await sp.settle()
+            assert plug.schedule_synced is True
+            assert [j["timespec"] for j in sp.jobs] == [SPEC_21]
+
+    asyncio.run(main())
+
+
+def test_no_job_created_after_margin_start(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock) as (h, sp):
+            # The window started 1 h ago: the book command switches on at once.
+            book(h, clock, "2026-11-29T11:00:00Z")
+            await sp.settle()
+            plug = h.service.registry.plugs[PLUG.id]
+            assert plug.start_confirmed
+            assert sp.jobs == []
+            assert plug.schedule_synced is True and plug.next_on_at is None
+
+    asyncio.run(main())
+
+
+def test_book_moved_into_running_window_deletes_old_job(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock) as (h, sp):
+            book(h, clock, DEPARTURE)
+            await sp.settle()
+            assert [j["timespec"] for j in sp.jobs] == [SPEC]
+            book(h, clock, "2026-11-29T11:00:00Z", cid="book-2")
+            await sp.settle()
+            assert sp.jobs == []
+
+    asyncio.run(main())
+
+
+def test_sync_requested_during_sync_reruns_with_current_booking(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock, hold={"Schedule.List"}) as (h, sp):
+            book(h, clock, DEPARTURE)
+            await sp.settle()  # the List for the old booking is unanswered
+            book(h, clock, "2026-11-29T21:00:00Z", cid="book-2")
+            await settle()
+            sp.hold.clear()
+            await sp.settle()
+            plug = h.service.registry.plugs[PLUG.id]
+            assert plug.schedule_synced is None  # never true for the old booking
+            assert sp.jobs == []
+            tick(h, clock)
+            await sp.settle()
+            assert [j["timespec"] for j in sp.jobs] == [SPEC_21]
+            assert plug.schedule_synced is True
+            assert plug.next_on_at == clock.now().replace(hour=16) - timedelta(seconds=1)
+
+    asyncio.run(main())
+
+
+# --- start guard and confirmation ------------------------------------------------------
+
+DEP_SOON = "2026-11-29T12:05:00Z"  # window 07:05Z - 13:05Z; the clock starts 07:00Z
+START_IN = 300  # seconds from the clock's start to the window start
+
+
+async def advance(h, clock, sp, seconds):
+    """Advances the clock, lets the plug answer, and ticks again on the answers."""
+    tick(h, clock, seconds)
+    await sp.settle()
+    tick(h, clock, 0)
+    await sp.settle()
+
+
+def switch_sets(h, since=0):
+    return [f for f in h.mqtt.requests(since) if f["method"] == "Switch.Set"]
+
+
+def notify(h, output):
+    h.mqtt.deliver(f"{PREFIX}/status/switch:0", json.dumps({"id": 0, "output": output}).encode())
+
+
+def test_guard_switches_on_once_after_60_s_and_sets_guard_at(tmp_path, clock, caplog):
+    async def main():
+        async with started(tmp_path, clock) as (h, sp):
+            book(h, clock, DEP_SOON)
+            await sp.settle()
+            await advance(h, clock, sp, START_IN + 30)
+            assert switch_sets(h) == []
+            mark = len(h.mqtt.published)
+            await advance(h, clock, sp, 31)
+            sets = switch_sets(h)
+            assert len(sets) == 1
+            assert sets[0]["params"] == {"id": 0, "on": True, "toggle_after": 21600 - 61}
+            plug = h.service.registry.plugs[PLUG.id]
+            assert plug.output is True and plug.start_confirmed
+            assert plug.guard_at == clock.now()
+            assert last_state(h).guard_at == clock.now()
+            assert "Schedule.List" in [f["method"] for f in h.mqtt.requests(mark)]
+            assert "core switched it on" in caplog.text
+            await advance(h, clock, sp, 60)
+            assert len(switch_sets(h)) == 1
+
+    asyncio.run(main())
+
+
+def test_guard_not_before_60_s(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock) as (h, sp):
+            book(h, clock, DEP_SOON)
+            await sp.settle()
+            await advance(h, clock, sp, START_IN + 59)
+            assert switch_sets(h) == []
+            assert h.service.registry.plugs[PLUG.id].guard_at is None
+
+    asyncio.run(main())
+
+
+def test_job_fired_output_on_confirms_no_guard(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock) as (h, sp):
+            book(h, clock, DEP_SOON)
+            await sp.settle()
+            await advance(h, clock, sp, START_IN + 5)
+            sp.output = True
+            notify(h, True)  # the plug's own job fired
+            await settle()
+            plug = h.service.registry.plugs[PLUG.id]
+            assert plug.start_confirmed
+            await advance(h, clock, sp, 120)
+            assert switch_sets(h) == [] and plug.guard_at is None
+
+    asyncio.run(main())
+
+
+def test_plug_on_before_window_no_event_inside_is_confirmed_by_tick(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock, output=True) as (h, sp):
+            book(h, clock, DEP_SOON)
+            await sp.settle()
+            await advance(h, clock, sp, START_IN + 61)
+            plug = h.service.registry.plugs[PLUG.id]
+            assert switch_sets(h) == [] and plug.guard_at is None and plug.start_confirmed
+
+    asyncio.run(main())
+
+
+def test_guard_waits_while_book_in_progress(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock) as (h, sp):
+            book(h, clock, DEP_SOON)
+            await sp.settle()
+            await advance(h, clock, sp, START_IN + 30)
+            sp.hold.add("Switch.Set")
+            book(h, clock, "2026-11-29T12:06:00Z", cid="book-2")  # running window: Switch.Set
+            await sp.settle()
+            assert len(switch_sets(h)) == 1  # the book's own, held
+            await advance(h, clock, sp, 100)
+            assert len(switch_sets(h)) == 1
+            assert h.service.registry.plugs[PLUG.id].guard_at is None
+
+    asyncio.run(main())
+
+
+def test_guard_skips_when_book_changes_booking_during_switch(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock) as (h, sp):
+            book(h, clock, DEP_SOON)
+            await sp.settle()
+            sp.hold.add("Switch.Set")
+            await advance(h, clock, sp, START_IN + 61)
+            assert len(switch_sets(h)) == 1  # the guard's, held
+            book(h, clock, "2026-11-29T13:00:00Z", cid="book-2")  # window starts 08:00Z
+            await sp.settle()
+            sp.hold.clear()
+            await sp.settle()
+            plug = h.service.registry.plugs[PLUG.id]
+            assert plug.config.departure_at.hour == 13
+            assert not plug.start_confirmed and plug.guard_at is None
+
+    asyncio.run(main())
+
+
+def test_manual_off_after_confirmation_not_switched_on_again(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock) as (h, sp):
+            book(h, clock, DEP_SOON)
+            await sp.settle()
+            await advance(h, clock, sp, START_IN + 61)
+            assert len(switch_sets(h)) == 1
+            sp.output = False
+            notify(h, False)  # switched off by hand
+            await settle()
+            await advance(h, clock, sp, 120)
+            assert len(switch_sets(h)) == 1
+
+    asyncio.run(main())
+
+
+def test_guard_unreachable_waits_then_switches_on_regained_contact(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock) as (h, sp):
+            book(h, clock, DEP_SOON)
+            await sp.settle()
+            h.mqtt.deliver(f"{PREFIX}/online", b"false")
+            await advance(h, clock, sp, START_IN + 120)
+            assert switch_sets(h) == []
+            h.mqtt.deliver(f"{PREFIX}/online", b"true")
+            await sp.settle()
+            await advance(h, clock, sp, 1)
+            assert len(switch_sets(h)) == 1
+            assert h.service.registry.plugs[PLUG.id].guard_at is not None
+
+    asyncio.run(main())
+
+
+def test_guard_failed_switch_retried_next_tick(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock, fail={"Switch.Set"}) as (h, sp):
+            book(h, clock, DEP_SOON)
+            await sp.settle()
+            await advance(h, clock, sp, START_IN + 61)
+            plug = h.service.registry.plugs[PLUG.id]
+            failed = len(switch_sets(h))  # retried on every tick while it fails
+            assert failed >= 1
+            assert plug.guard_at is None and not plug.start_confirmed
+            sp.fail.clear()
+            await advance(h, clock, sp, 1)
+            assert len(switch_sets(h)) == failed + 1
+            assert plug.guard_at is not None and plug.start_confirmed
+
+    asyncio.run(main())
+
+
+def test_guard_after_reconnect_waits_for_status_and_sees_on(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock) as (h, sp):
+            book(h, clock, DEP_SOON)
+            await sp.settle()
+            await advance(h, clock, sp, START_IN + 30)
+            h.mqtt.connected = False  # MQTT drops; the plug's job fires meanwhile
+            sp.output = True
+            tick(h, clock, 40)  # start + 70 s
+            h.mqtt.connect()
+            await settle()
+            tick(h, clock, 0)
+            assert switch_sets(h) == []  # the status has not been read yet
+            await sp.settle()
+            await advance(h, clock, sp, 5)
+            plug = h.service.registry.plugs[PLUG.id]
+            assert switch_sets(h) == [] and plug.guard_at is None and plug.start_confirmed
+
+    asyncio.run(main())
+
+
+def test_core_restart_inside_window_plug_off_is_switched_on(tmp_path, clock):
+    async def main():
+        dep = clock.now() + timedelta(hours=2)  # the window started 3 h ago
+        async with Harness(tmp_path, clock, [replace(PLUG, departure_at=dep)]) as h:
+            sp = SchedulePlug(h)
+            h.mqtt.connect()
+            await sp.settle()
+            await advance(h, clock, sp, 1)
+            sets = switch_sets(h)
+            assert [f["params"] for f in sets] == [
+                {"id": 0, "on": True, "toggle_after": 10799}]
+            assert h.service.registry.plugs[PLUG.id].guard_at is not None
+
+    asyncio.run(main())
+
+
+def test_guard_caught_up_after_reconnect_plug_off(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock) as (h, sp):
+            book(h, clock, DEP_SOON)
+            await sp.settle()
+            await advance(h, clock, sp, START_IN + 30)
+            h.mqtt.connected = False
+            tick(h, clock, 40)  # start + 70 s, plug still off
+            h.mqtt.connect()
+            await settle()
+            tick(h, clock, 0)
+            assert switch_sets(h) == []
+            mark = len(h.mqtt.published)
+            await sp.settle()
+            await advance(h, clock, sp, 1)
+            assert len(switch_sets(h, mark)) == 1
+            assert h.service.registry.plugs[PLUG.id].guard_at is not None
+            assert "Schedule.List" in [f["method"] for f in h.mqtt.requests(mark)]
+
+    asyncio.run(main())
+
+
+def test_guard_success_requests_sync(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock) as (h, sp):
+            book(h, clock, DEP_SOON)
+            await sp.settle()
+            assert len(sp.jobs) == 1  # the plug's job, which did not fire
+            await advance(h, clock, sp, START_IN + 61)
+            assert sp.jobs == []  # deleted, so it cannot extend the heating later
+
+    asyncio.run(main())
+
+
+def test_guard_at_cleared_when_window_ends(tmp_path, clock):
+    async def main():
+        async with started(tmp_path, clock) as (h, sp):
+            book(h, clock, DEP_SOON)
+            await sp.settle()
+            await advance(h, clock, sp, START_IN + 61)
+            plug = h.service.registry.plugs[PLUG.id]
+            assert plug.guard_at is not None
+            await advance(h, clock, sp, 21600)  # past the window's end
+            assert plug.guard_at is None
+            assert last_state(h).guard_at is None
+
+    asyncio.run(main())
+
+
+def test_guard_failed_switch_warns_once_per_booking(tmp_path, clock, caplog):
+    async def main():
+        async with started(tmp_path, clock, fail={"Switch.Set"}) as (h, sp):
+            book(h, clock, DEP_SOON)
+            await sp.settle()
+            caplog.set_level(logging.DEBUG, logger="motorvarmare.core.service")
+            await advance(h, clock, sp, START_IN + 61)
+            for _ in range(4):
+                await advance(h, clock, sp, 1)
+            assert len(switch_sets(h)) >= 4  # still retried on every tick
+            failures = [r for r in caplog.records if "Switch.Set failed" in r.getMessage()]
+            assert [r.levelno for r in failures].count(logging.WARNING) == 1
+            assert all(r.levelno == logging.DEBUG for r in failures[1:])
 
     asyncio.run(main())

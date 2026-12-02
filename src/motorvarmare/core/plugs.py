@@ -80,6 +80,11 @@ class Plug:
         # Monotonic times (clock.monotonic()):
         self._synced_deadline: float | None = None  # from the plug's own clock
         self._on_observed: float | None = None  # when the turn-on was observed
+        # Schedule state, owned by the scheduler and only published here.
+        self.schedule_synced: bool | None = None
+        self.guard_at: datetime | None = None
+        self.next_on_at: datetime | None = None
+        self.start_confirmed = False  # survives loss of contact
 
     @property
     def contact(self) -> Contact:
@@ -105,12 +110,16 @@ class Plug:
     def _reachable(self) -> bool:
         return self._contact.reachable and not self._said_offline
 
-    def _lost_contact(self) -> None:
-        # A turn-on during the outage must not be taken as observed on return.
+    def forget_output(self) -> None:
+        """The known output becomes unknown until the next status; contact is untouched."""
         self._output = None
         self._on_observed = None
         self._synced_deadline = None
         self._power.clear()
+
+    def _lost_contact(self) -> None:
+        # A turn-on during the outage must not be taken as observed on return.
+        self.forget_output()
 
     def _heard(self) -> None:
         self._contact.heard()
@@ -247,13 +256,17 @@ class Plug:
     def snapshot(self, low_power: LowPower) -> PlugStatus:
         mono = self._clock.monotonic()
         cfg = self.config
+        now = self._clock.now()
+        next_on = self.next_on_at if self.next_on_at is not None and self.next_on_at > now else None
+        schedule = dict(schedule_synced=self.schedule_synced, guard_at=self.guard_at,
+                        next_on_at=next_on)
         delay = None if self._auto_off_delay is None else int(self._auto_off_delay)
         if not self._reachable():
             self._lost_contact()
             return PlugStatus(
                 id=cfg.id, name=cfg.name, reachable=False, output=None, apower=None,
                 low_power=False, auto_off_ok=None, auto_off_delay=delay, auto_off_at=None,
-                next_on_at=None, rssi=None, last_seen=self._last_seen, fw=self._fw)
+                rssi=None, last_seen=self._last_seen, fw=self._fw, **schedule)
         deadline = self._auto_off_deadline()
         auto_off_at = None
         if deadline is not None and deadline > mono:
@@ -262,4 +275,4 @@ class Plug:
             id=cfg.id, name=cfg.name, reachable=True, output=self._output,
             apower=self._apower, low_power=self._is_low_power(low_power),
             auto_off_ok=self._auto_off_ok, auto_off_delay=delay, auto_off_at=auto_off_at,
-            next_on_at=None, rssi=self._rssi, last_seen=self._last_seen, fw=self._fw)
+            rssi=self._rssi, last_seen=self._last_seen, fw=self._fw, **schedule)

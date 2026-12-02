@@ -1,11 +1,12 @@
 """`core` against a real Mosquitto and the Shelly simulator."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from integration.broker import Collector, connect, dev_passwords, unique_id, wait_until
+from motorvarmare.booking import WINDOW_SECONDS, timespec, window
 from motorvarmare.contracts import (
     TOPIC_COMMAND, TOPIC_CONFIG, TOPIC_STATE, Command, decode_config, decode_reply,
     decode_state, encode, reply_topic)
@@ -154,7 +155,8 @@ def test_adopt_configures_plug(core_proc, sim, app):
                 and c["wifi"]["ap"]["enable"] is False
                 and c["switch:0"]["auto_off"] is True
                 and c["switch:0"]["auto_off_delay"] == 28800
-                and c["switch:0"]["initial_state"] == "off"
+                and c["switch:0"]["initial_state"] == "restore_last"
+                and c["sys"].get("location", {}).get("tz") == "Europe/Stockholm"
                 and c["sys"]["device"]["name"] == "Flyg 1")
 
     assert wait_until(configured, 10), (sim.get(prefix)["config"], core_proc.log())
@@ -166,3 +168,49 @@ def test_adopt_configures_plug(core_proc, sim, app):
     assert wait_until(lambda: "configuration changed: MQTT.SetConfig, Switch.SetConfig, "
                       "Cloud.SetConfig, BLE.SetConfig, WiFi.SetConfig, Sys.SetConfig"
                       in core_proc.log(), 5), core_proc.log()
+
+
+def _core_jobs(sim, prefix):
+    jobs = sim.get(prefix)["jobs"]
+    assert jobs[0]["id"] == 1  # the factory job is never touched
+    return jobs[1:]
+
+
+def test_book_puts_job_in_plug(core_proc, sim, app):
+    prefix = sim.prefixes[0]
+    plug_id = app.adopt(sim, prefix, "Flyg 1")
+    app.wait_state(lambda s: (p := app.plug(plug_id, s)) is not None and p.reachable)
+
+    departure = (datetime.now(UTC) + timedelta(hours=6)).replace(microsecond=0)
+    start = window(departure).start
+    reply = app.command("book", plug=plug_id, departure_at=departure)
+    assert reply.ok, reply
+
+    assert wait_until(lambda: len(_core_jobs(sim, prefix)) == 1, 10), (
+        sim.get(prefix)["jobs"], core_proc.log())
+    (job,) = _core_jobs(sim, prefix)
+    assert job["timespec"] == timespec(start)
+    assert job["calls"][0]["method"] == "Switch.Set"
+    assert job["calls"][0]["params"]["toggle_after"] == WINDOW_SECONDS == 21600
+
+    s = app.wait_state(lambda s: (p := app.plug(plug_id, s)) is not None
+                       and p.next_on_at == start and p.schedule_synced is True)
+    assert app.plug(plug_id, s).next_on_at == start
+
+
+def test_remove_booking_deletes_job(core_proc, sim, app):
+    prefix = sim.prefixes[0]
+    plug_id = app.adopt(sim, prefix, "Flyg 1")
+    app.wait_state(lambda s: (p := app.plug(plug_id, s)) is not None and p.reachable)
+    departure = (datetime.now(UTC) + timedelta(hours=6)).replace(microsecond=0)
+    assert app.command("book", plug=plug_id, departure_at=departure).ok
+    assert wait_until(lambda: len(_core_jobs(sim, prefix)) == 1, 10), core_proc.log()
+
+    assert app.command("book", plug=plug_id, departure_at=None).ok
+
+    assert wait_until(lambda: not _core_jobs(sim, prefix), 10), (
+        sim.get(prefix)["jobs"], core_proc.log())
+    assert sim.get(prefix)["jobs"][0]["id"] == 1
+    s = app.wait_state(lambda s: (p := app.plug(plug_id, s)) is not None
+                       and p.next_on_at is None and p.schedule_synced is True)
+    assert app.plug(plug_id, s).next_on_at is None
