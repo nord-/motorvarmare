@@ -4,6 +4,7 @@ import logging
 import secrets
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import datetime
 
 from motorvarmare.clock import Clock
 from motorvarmare.contracts import Config, PlugConfig, State
@@ -81,6 +82,12 @@ class Registry:
         plug = self._known(plug_id)
         name = _valid_name(name)
         new = replace(plug.config, name=name)
+        self._commit(tuple(new if p.id == plug_id else p for p in self.config.plugs))
+        plug.config = new
+
+    def book(self, plug_id: str, departure_at: datetime | None) -> None:
+        plug = self._known(plug_id)
+        new = replace(plug.config, departure_at=departure_at)
         self._commit(tuple(new if p.id == plug_id else p for p in self.config.plugs))
         plug.config = new
 

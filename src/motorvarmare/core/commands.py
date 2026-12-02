@@ -2,11 +2,14 @@
 
 import asyncio
 import logging
+from datetime import datetime
 from collections.abc import Awaitable, Callable
 from typing import Protocol
 
+from motorvarmare import booking
 from motorvarmare.clock import Clock
 from motorvarmare.contracts import Command, Reply
+from motorvarmare.core.plugs import Plug
 from motorvarmare.core.registry import Registry, RegistryError
 
 log = logging.getLogger(__name__)
@@ -35,12 +38,18 @@ class RpcCaller(Protocol):
 
 class CommandHandler:
     def __init__(self, registry: Registry, rpc: RpcCaller, clock: Clock,
-                 publish: Callable[[bool], Awaitable[None]], rpc_timeout: float = _RPC_TIMEOUT):
+                 publish: Callable[[bool], Awaitable[None]], rpc_timeout: float = _RPC_TIMEOUT,
+                 auto_off_seconds: float = 28800,
+                 booked: Callable[[Plug], None] = lambda p: None):
         self._registry = registry
         self._rpc = rpc
         self._clock = clock
         self._publish = publish
         self._timeout = rpc_timeout
+        self._auto_off = auto_off_seconds
+        self._booked = booked
+        self._book_lock = asyncio.Lock()
+        self._booking: set[str] = set()
         # id -> (monotonic time when the command was seen, future reply)
         self._seen: dict[str, tuple[float, asyncio.Future[Reply]]] = {}
 
@@ -70,6 +79,9 @@ class CommandHandler:
         future.set_result(reply)
         return reply
 
+    def booking_in_progress(self, plug_id: str) -> bool:
+        return plug_id in self._booking
+
     async def _publish_safely(self, config_changed: bool) -> None:
         # The change is already made; the next publish or reconnect corrects the state.
         try:
@@ -82,6 +94,8 @@ class CommandHandler:
             return Reply.error_of("stale")
         if cmd.action in ("on", "off"):
             return await self._switch(cmd.plug, cmd.action == "on")
+        if cmd.action == "book":
+            return await self._book(cmd)
         try:
             self._apply(cmd)
         except RegistryError as e:
@@ -122,4 +136,58 @@ class CommandHandler:
         if self._registry.plugs.get(plug.config.id) is plug:
             plug.apply_output(on)
         await self._publish_safely(False)
+        return Reply(ok=True)
+
+    async def _book(self, cmd: Command) -> Reply:
+        plug_id = cmd.plug
+        async with self._book_lock:
+            self._booking.add(plug_id)
+            try:
+                return await self._book_locked(plug_id, cmd.departure_at)
+            finally:
+                self._booking.discard(plug_id)
+
+    async def _book_locked(self, plug_id: str | None, departure: datetime | None) -> Reply:
+        plug = self._registry.plugs.get(plug_id) if plug_id is not None else None
+        if plug is None:
+            return Reply.error_of("unknown_plug")
+        now = self._clock.now()
+        if departure is not None and (message := booking.validate_departure(departure, now)):
+            return Reply.error_of("invalid", message)
+        new = booking.active(departure, now)
+        old = booking.active(plug.config.departure_at, now)
+        params: dict | None = None
+        if new is not None:
+            w = booking.window(new)
+            if w.start <= now + booking.BOOK_MARGIN and now < w.end:
+                params = {"id": 0, "on": True,
+                          "toggle_after": booking.remaining_seconds(w, now, self._auto_off)}
+        if params is None and old is not None and booking.running(booking.window(old), now):
+            params = {"id": 0, "on": False}
+        if params is not None:
+            if not plug.reachable:
+                return Reply.error_of("unreachable")
+            try:
+                await asyncio.wait_for(
+                    self._rpc.call(plug.config.prefix, "Switch.Set", params,
+                                   plug.config.device_id),
+                    self._timeout)
+            except (RpcTimeout, TimeoutError) as e:
+                log.warning("Plug %s did not respond to Switch.Set (%s)", plug.config.id,
+                            type(e).__name__)
+                return Reply.error_of("timeout")
+            except RpcFailed as e:
+                return Reply.error_of("internal", e.message)
+        try:
+            self._registry.book(plug.config.id, departure)
+        except RegistryError as e:
+            return Reply.error_of(e.code)
+        plug.start_confirmed = params is not None and params["on"]
+        plug.guard_at = None
+        plug.schedule_synced = None
+        plug.next_on_at = None
+        if params is not None:
+            plug.apply_output(params["on"])
+        self._booked(plug)
+        await self._publish_safely(True)
         return Reply(ok=True)

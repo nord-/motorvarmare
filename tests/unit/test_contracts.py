@@ -15,6 +15,7 @@ STATE_EXAMPLE = {
         "auto_off_at": "2026-11-29T13:32:00Z",
         "next_on_at": None,
         "rssi": -61, "last_seen": "2026-11-29T07:41:01Z", "fw": "1.4.4",
+        "schedule_synced": True, "guard_at": "2026-11-29T13:00:00Z",
     }],
     "discovered": [{
         "prefix": "shellyoutdoorsg3-e4b063d7c0a1", "model": "S3PL-30116EU",
@@ -119,3 +120,52 @@ def test_reply_error_message_from_table():
 def test_topics():
     assert c.reply_topic("abc") == "motorvarmare/reply/abc"
     assert c.TOPIC_STATE == "motorvarmare/state"
+
+
+DEP = datetime(2026, 12, 2, 8, 0, tzinfo=UTC)
+
+
+def test_config_without_departure_decodes_as_none():
+    raw = (b'{"v":1,"plugs":[{"id":"a","prefix":"p","device_id":"d","name":"n"}],'
+           b'"low_power":{"watts":20,"seconds":60}}')
+    assert c.decode_config(raw).plugs[0].departure_at is None
+
+
+def test_config_departure_round_trip():
+    cfg = c.Config(plugs=(c.PlugConfig("a", "p", "d", "n", DEP),))
+    assert c.decode_config(c.encode(cfg)).plugs[0].departure_at == DEP
+    assert json.loads(c.encode(cfg))["plugs"][0]["departure_at"] == "2026-12-02T08:00:00Z"
+
+
+@pytest.mark.parametrize("synced", [True, False, None])
+def test_state_new_fields_round_trip_and_optional(synced):
+    ex = json.loads(json.dumps(STATE_EXAMPLE))
+    ex["plugs"][0]["schedule_synced"] = synced
+    ex["plugs"][0]["guard_at"] = None
+    state = c.decode_state(json.dumps(ex).encode())
+    assert state.plugs[0].schedule_synced is synced
+    assert json.loads(c.encode(state)) == ex
+    del ex["plugs"][0]["schedule_synced"], ex["plugs"][0]["guard_at"]
+    old = c.decode_state(json.dumps(ex).encode())
+    assert (old.plugs[0].schedule_synced, old.plugs[0].guard_at) == (None, None)
+
+
+@pytest.mark.parametrize("dep", [DEP, None])
+def test_book_command_round_trip_with_time_and_null(dep):
+    command = c.Command("c", datetime(2026, 12, 1, 10, 0, tzinfo=UTC), "book",
+                        plug="a", departure_at=dep)
+    assert c.decode_command(c.encode(command)) == command
+    assert json.loads(c.encode(command))["departure_at"] == (None if dep is None else c.to_iso(dep))
+
+
+def test_book_command_without_departure_at_is_invalid():
+    raw = b'{"v":1,"id":"c","sent_at":"2026-12-01T10:00:00Z","action":"book","plug":"a"}'
+    with pytest.raises(c.ContractError):
+        c.decode_command(raw)
+
+
+def test_book_command_with_milliseconds_is_invalid():
+    raw = (b'{"v":1,"id":"c","sent_at":"2026-12-01T10:00:00Z","action":"book","plug":"a",'
+           b'"departure_at":"2026-12-02T08:00:00.000Z"}')
+    with pytest.raises(c.ContractError):
+        c.decode_command(raw)

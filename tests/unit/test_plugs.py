@@ -346,3 +346,50 @@ def test_turn_on_during_timeout_is_not_observed():
     assert not plug.snapshot(LP).reachable
     plug.on_switch_status(sw(True, 500))
     assert plug.snapshot(LP).auto_off_at is None
+
+
+# --- schedule state ----------------------------------------------------------
+
+def test_snapshot_carries_schedule_fields_reachable_and_unreachable():
+    clock, _, plug = make()
+    plug.on_online(True)
+    plug.schedule_synced = True
+    plug.guard_at = clock.now() + timedelta(seconds=90)
+    plug.next_on_at = clock.now() + timedelta(hours=1)
+    for _ in range(2):
+        s = plug.snapshot(LP)
+        assert s.schedule_synced is True
+        assert s.guard_at == clock.now() + timedelta(seconds=90)
+        assert s.next_on_at == clock.now() + timedelta(hours=1)
+        plug.on_online(False)
+
+
+def test_snapshot_next_on_at_hidden_once_passed():
+    clock, _, plug = make()
+    plug.on_online(True)
+    plug.next_on_at = clock.now() + timedelta(seconds=10)
+    assert plug.snapshot(LP).next_on_at == plug.next_on_at
+    clock.advance(11)
+    assert plug.snapshot(LP).next_on_at is None
+
+
+def test_forget_output_makes_output_unknown_until_next_status():
+    _, _, plug = make()
+    plug.on_get_status(gs(sw(True, 500, 900, 28800), unixtime=1000))
+    assert plug.output is True
+    plug.forget_output()
+    assert plug.reachable
+    assert plug.output is None
+    assert plug.snapshot(LP).output is None
+    plug.on_switch_status(sw(False))
+    assert plug.output is False
+
+
+def test_start_confirmed_not_cleared_by_loss_of_contact():
+    _, _, plug = make()
+    plug.on_online(True)
+    assert plug.start_confirmed is False
+    plug.start_confirmed = True
+    plug.on_online(False)
+    plug.snapshot(LP)
+    assert plug.start_confirmed is True

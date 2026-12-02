@@ -37,6 +37,7 @@ ACTION_FIELDS: dict[str, frozenset[str]] = {
     "rename": frozenset({"plug", "name"}),
     "reorder": frozenset({"order"}),
     "adopt": frozenset({"prefix", "name"}),
+    "book": frozenset({"plug", "departure_at"}),
 }
 
 
@@ -50,6 +51,7 @@ class PlugConfig:
     prefix: str
     device_id: str
     name: str
+    departure_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,8 @@ class PlugStatus:
     rssi: int | None
     last_seen: datetime | None
     fw: str | None
+    schedule_synced: bool | None = None
+    guard_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +108,7 @@ class Command:
     name: str | None = None
     order: tuple[str, ...] | None = None
     prefix: str | None = None
+    departure_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -137,7 +142,8 @@ def _iso_or_none(dt: datetime | None) -> str | None:
 def _plain(obj: Any) -> dict[str, Any]:
     if isinstance(obj, Config):
         return {
-            "plugs": [{"id": p.id, "prefix": p.prefix, "device_id": p.device_id, "name": p.name}
+            "plugs": [{"id": p.id, "prefix": p.prefix, "device_id": p.device_id, "name": p.name,
+                       "departure_at": _iso_or_none(p.departure_at)}
                       for p in obj.plugs],
             "low_power": {"watts": obj.low_power.watts, "seconds": obj.low_power.seconds},
         }
@@ -151,6 +157,7 @@ def _plain(obj: Any) -> dict[str, Any]:
                 "auto_off_at": _iso_or_none(p.auto_off_at),
                 "next_on_at": _iso_or_none(p.next_on_at),
                 "rssi": p.rssi, "last_seen": _iso_or_none(p.last_seen), "fw": p.fw,
+                "schedule_synced": p.schedule_synced, "guard_at": _iso_or_none(p.guard_at),
             } for p in obj.plugs],
             "discovered": [{"prefix": d.prefix, "model": d.model,
                             "first_seen": to_iso(d.first_seen)} for d in obj.discovered],
@@ -159,7 +166,11 @@ def _plain(obj: Any) -> dict[str, Any]:
         out: dict[str, Any] = {"id": obj.id, "sent_at": to_iso(obj.sent_at), "action": obj.action}
         for name in sorted(ACTION_FIELDS.get(obj.action, ())):
             value = getattr(obj, name)
-            out[name] = list(value) if name == "order" and value is not None else value
+            if name == "order" and value is not None:
+                value = list(value)
+            elif name == "departure_at":
+                value = _iso_or_none(value)
+            out[name] = value
         return out
     if isinstance(obj, Reply):
         out = {"ok": obj.ok}
@@ -214,8 +225,9 @@ def _list(d: dict[str, Any], key: str) -> list[dict[str, Any]]:
     return items
 
 
-def _time(d: dict[str, Any], key: str, *, nullable: bool = False) -> datetime | None:
-    value = _get(d, key, (str,), nullable=nullable)
+def _time(d: dict[str, Any], key: str, *, nullable: bool = False,
+          required: bool = True) -> datetime | None:
+    value = _get(d, key, (str,), nullable=nullable, required=required)
     return None if value is None else from_iso(value)
 
 
@@ -226,7 +238,8 @@ def decode_config(raw: bytes) -> Config:
     d = _load(raw)
     plugs = tuple(
         PlugConfig(_get(p, "id", (str,)), _get(p, "prefix", (str,)),
-                   _get(p, "device_id", (str,)), _get(p, "name", (str,)))
+                   _get(p, "device_id", (str,)), _get(p, "name", (str,)),
+                   _time(p, "departure_at", nullable=True, required=False))
         for p in _list(d, "plugs"))
     lp = _get(d, "low_power", (dict,))
     return Config(plugs, LowPower(_get(lp, "watts", _NUM), _get(lp, "seconds", _NUM)))
@@ -248,6 +261,8 @@ def decode_state(raw: bytes) -> State:
         rssi=_get(p, "rssi", _NUM, nullable=True),
         last_seen=_time(p, "last_seen", nullable=True),
         fw=_get(p, "fw", (str,), nullable=True),
+        schedule_synced=_get(p, "schedule_synced", (bool,), nullable=True, required=False),
+        guard_at=_time(p, "guard_at", nullable=True, required=False),
     ) for p in _list(d, "plugs"))
     discovered = tuple(
         Discovered(_get(x, "prefix", (str,)), _get(x, "model", (str,)), _time(x, "first_seen"))
@@ -267,6 +282,8 @@ def decode_command(raw: bytes) -> Command:
             if not all(isinstance(i, str) for i in order):
                 raise ContractError("Wrong type in order")
             values["order"] = tuple(order)
+        elif name == "departure_at":
+            values[name] = _time(d, name, nullable=True)
         else:
             values[name] = _get(d, name, (str,))
     return Command(_get(d, "id", (str,)), _time(d, "sent_at"), action, **values)

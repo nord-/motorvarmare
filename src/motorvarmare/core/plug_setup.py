@@ -6,16 +6,13 @@ desired configuration and returns only the `SetConfig` calls that are needed.
 or WiFi credentials, because a mistake there can make the plug unreachable.
 """
 
-from dataclasses import dataclass
 from typing import Any
 
+from motorvarmare.booking import RpcCall
 from motorvarmare.core.shelly import ShellyError
 
 
-@dataclass(frozen=True)
-class RpcCall:
-    method: str
-    params: dict
+TIME_ZONE = "Europe/Stockholm"
 
 
 def _section(config: dict, key: str) -> dict | None:
@@ -58,7 +55,7 @@ def desired_calls(config: dict, name: str, auto_off_seconds: float) -> list[RpcC
     if switch is not None:
         diff = _deviating(switch, {"auto_on": False, "auto_off": True,
                                    "auto_off_delay": _number(auto_off_seconds),
-                                   "initial_state": "off"})
+                                   "initial_state": "restore_last"})
         if diff:
             calls.append(RpcCall("Switch.SetConfig", {"id": 0, "config": diff}))
 
@@ -86,9 +83,15 @@ def desired_calls(config: dict, name: str, auto_off_seconds: float) -> list[RpcC
 
     sys_ = _section(config, "sys")
     if sys_ is not None:
+        wanted: dict = {}
         device = _section(sys_, "device")
         if device is not None and device.get("name") != name:
-            calls.append(RpcCall("Sys.SetConfig", {"config": {"device": {"name": name}}}))
+            wanted["device"] = {"name": name}
+        location = _section(sys_, "location") or {}
+        if location.get("tz") != TIME_ZONE:
+            wanted["location"] = {"tz": TIME_ZONE}
+        if wanted:
+            calls.append(RpcCall("Sys.SetConfig", {"config": wanted}))
 
     return calls
 
