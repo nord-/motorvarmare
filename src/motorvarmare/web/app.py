@@ -20,8 +20,10 @@ from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from motorvarmare import booking
 from motorvarmare.clock import Clock
-from motorvarmare.contracts import ACTION_FIELDS, ERROR_MESSAGES, Reply, encode, to_iso
+from motorvarmare.contracts import (ACTION_FIELDS, ERROR_MESSAGES, ContractError, Reply, encode,
+                                    from_iso, to_iso)
 from motorvarmare.settings import WebSettings
 from motorvarmare.web.auth import origin_ok, session_fingerprint
 from motorvarmare.web.bus import Bus
@@ -64,10 +66,23 @@ def _plain_value(value: Any) -> Any:
     return to_iso(value) if isinstance(value, datetime) else value
 
 
-def public_status(bus: Bus) -> dict[str, Any]:
+def _departures(bus: Bus, now: datetime) -> dict[str, str | None]:
+    """Plug id -> departure that still counts (see `booking.active`), as an ISO string."""
+    config = bus.config()
+    plugs = config.plugs if config is not None else ()
+    result: dict[str, str | None] = {}
+    for p in plugs:
+        departure = booking.active(p.departure_at, now)
+        result[p.id] = None if departure is None else to_iso(departure)
+    return result
+
+
+def public_status(bus: Bus, now: datetime) -> dict[str, Any]:
     state = bus.state()
+    departures = _departures(bus, now)
     plugs = None if state is None else [
-        {name: _plain_value(getattr(p, name)) for name in PUBLIC_PLUG_FIELDS}
+        {**{name: _plain_value(getattr(p, name)) for name in PUBLIC_PLUG_FIELDS},
+         "departure_at": departures.get(p.id)}
         for p in state.plugs]
     return {"core_online": bus.core_online(), "stale": bus.is_stale(), "plugs": plugs}
 
@@ -126,9 +141,17 @@ def _valid_fields(action: Any, fields: dict[str, Any]) -> bool:
         if name in _LIST_FIELDS:
             if not isinstance(value, list) or not all(isinstance(i, str) for i in value):
                 return False
+        elif name == "departure_at":
+            if value is not None and not isinstance(value, str):
+                return False
         elif not isinstance(value, str):
             return False
     return True
+
+
+def _departure(value: str | None) -> datetime | None:
+    """The wire `departure_at` of a book command as a datetime (`None` removes the booking)."""
+    return None if value is None else from_iso(value)
 
 
 class InternalErrors:
@@ -245,13 +268,19 @@ def create_app(settings: WebSettings, bus: Bus, limiter: RateLimiter, widget_che
             # IP address only: everyone shares the widget password, so there is no person.
             log.info("Plug %s switched %s from %s by %s", plug_name(fields["plug"]),
                      action, source, client_address(request))
+        elif reply.ok and action == "book":
+            departure = fields["departure_at"]
+            what = ("booking removed" if departure is None else
+                    f"booked for {departure.astimezone(booking.TZ):%Y-%m-%d %H:%M}")
+            log.info("Plug %s %s from %s by %s", plug_name(fields["plug"]), what, source,
+                     client_address(request))
         return _reply_response(reply)
 
     async def widget(request: Request) -> Response:
         return templates.TemplateResponse(request, "widget.html")
 
     async def api_status(request: Request) -> Response:
-        return JSONResponse(public_status(bus))
+        return JSONResponse(public_status(bus, clock.now()))
 
     async def widget_command(request: Request) -> Response:
         action = request.path_params["action"]
@@ -264,6 +293,21 @@ def create_app(settings: WebSettings, bus: Bus, limiter: RateLimiter, widget_che
         if denied is not None:
             return denied
         return await forward(request, "widget", action, {"plug": request.path_params["plug"]})
+
+    async def widget_book(request: Request) -> Response:
+        body = await _json_object(request)
+        if (body is None or not isinstance(body.get("password"), str)
+                or "departure_at" not in body):
+            return _invalid()
+        try:
+            departure = _departure(body["departure_at"])
+        except ContractError:
+            return _invalid()
+        denied = await check_password(request, WIDGET_BUCKET, widget_checker, body["password"])
+        if denied is not None:
+            return denied
+        return await forward(request, "widget", "book",
+                             {"plug": request.path_params["plug"], "departure_at": departure})
 
     async def login_page(request: Request) -> Response:
         return templates.TemplateResponse(request, "login.html")
@@ -320,6 +364,11 @@ def create_app(settings: WebSettings, bus: Bus, limiter: RateLimiter, widget_che
             return _invalid()
         if "order" in fields:
             fields["order"] = tuple(fields["order"])
+        if action == "book":
+            try:
+                fields["departure_at"] = _departure(fields["departure_at"])
+            except ContractError:
+                return _invalid()
         return await forward(request, "admin", action, fields)
 
     async def root(request: Request) -> Response:
@@ -340,6 +389,7 @@ def create_app(settings: WebSettings, bus: Bus, limiter: RateLimiter, widget_che
         Route("/", root),
         Route("/widget", widget),
         Route("/api/status", api_status),
+        Route("/api/plug/{plug}/book", widget_book, methods=["POST"]),
         Route("/api/plug/{plug}/{action}", widget_command, methods=["POST"]),
         Route("/login", login_page),
         Route("/login", login, methods=["POST"]),

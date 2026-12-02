@@ -1,0 +1,17 @@
+/* The vendored time picker in the colours of the widget and admin. Load after its own CSS. */
+.vtp-dropdown {
+  --vtp-bg: #fff;
+  --vtp-bg-hover: #eef8fc;
+  --vtp-bg-selected: #1ea5d6;
+  --vtp-fg: #1f2933;
+  --vtp-fg-muted: #52606d;
+  --vtp-fg-selected: #fff;
+  --vtp-accent: #1ea5d6;
+  --vtp-border: #c4cbd2;
+  --vtp-radius: 8px;
+  --vtp-radius-sm: 6px;
+  --vtp-font: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --vtp-shadow: 0 8px 24px rgba(31, 41, 51, .15);
+  min-width: 220px;
+}
+.vtp-input { width: 5.5em; cursor: pointer; text-align: center; }

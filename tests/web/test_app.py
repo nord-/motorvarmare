@@ -3,13 +3,16 @@
 import asyncio
 import json
 import re
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
 
 from helpers import FakeClock
-from motorvarmare.contracts import ACTION_FIELDS, ERROR_MESSAGES, Reply
+from motorvarmare.contracts import (ACTION_FIELDS, ERROR_MESSAGES, Command, Config, Reply,
+                                    encode, to_iso)
 from motorvarmare.settings import DEFAULT_FRAME_ANCESTORS, WebSettings
 from motorvarmare.web.app import ERROR_STATUS, MAX_BODY_BYTES, WIDGET_BUCKET, create_app
 from motorvarmare.web.auth import PasswordChecker, hash_password
@@ -84,13 +87,39 @@ def test_api_status_never_leaks():
     body = r.json()
     assert set(body) == {"core_online", "stale", "plugs"}
     allowed = {"id", "name", "reachable", "output", "apower", "low_power", "auto_off_ok",
-               "auto_off_delay", "auto_off_at", "next_on_at"}
+               "auto_off_delay", "auto_off_at", "next_on_at", "departure_at"}
     assert [p["id"] for p in body["plugs"]] == ["p1", "p2", "p3", "p4"]
     for plug in body["plugs"]:
         assert set(plug) == allowed
     for word in ("prefix", "rssi", "fw", "discovered", "device_id", "last_seen", "fake-"):
         assert word not in r.text
     assert body["plugs"][0]["auto_off_at"] == "2026-11-29T13:32:00Z"
+
+
+def _config_with_departures(**departures):
+    config = sample_config()
+    return Config(tuple(replace(p, departure_at=departures.get(p.id)) for p in config.plugs),
+                  config.low_power)
+
+
+def test_api_status_departure_at_active_and_passed():
+    # FakeClock now is 2026-11-29 07:00Z; a departure counts until 1 h after it.
+    config = _config_with_departures(
+        p1=datetime(2026, 11, 29, 9, 0, tzinfo=UTC),
+        p2=datetime(2026, 11, 29, 5, 30, tzinfo=UTC),
+        p3=datetime(2026, 11, 29, 6, 30, tzinfo=UTC))
+    env = Env(FakeBus(sample_state(), config))
+    with env.client() as c:
+        plugs = {p["id"]: p["departure_at"] for p in c.get("/api/status").json()["plugs"]}
+    assert plugs == {"p1": "2026-11-29T09:00:00Z", "p2": None, "p3": "2026-11-29T06:30:00Z",
+                     "p4": None}
+
+
+def test_api_status_departure_at_null_without_config():
+    env = Env(FakeBus(sample_state(), None))
+    with env.client() as c:
+        plugs = c.get("/api/status").json()["plugs"]
+    assert all(p["departure_at"] is None for p in plugs)
 
 
 def test_api_status_plugs_null_without_state():
@@ -150,6 +179,110 @@ def test_switch_logged_with_source_and_address(caplog):
         f"Plug SE-ABC switched on from admin by {CLIENT[0]}",
         f"Plug nope switched on from admin by {CLIENT[0]}",
     ]
+
+
+def widget_book(c: TestClient, body, plug="p1"):
+    return c.post(f"/api/plug/{plug}/book", json=body)
+
+
+def test_widget_book_ok_and_logged(caplog):
+    env = Env()
+    with caplog.at_level("INFO", logger="motorvarmare.web.app"), env.client() as c:
+        r = widget_book(c, {"password": WIDGET_PW, "departure_at": "2026-12-02T08:00:00Z"})
+    assert r.status_code == 200
+    assert r.json() == {"ok": True}
+    assert env.bus.sent == [("book", {"plug": "p1",
+                                      "departure_at": datetime(2026, 12, 2, 8, 0, tzinfo=UTC)})]
+    lines = [r.getMessage() for r in caplog.records if "booked" in r.getMessage()]
+    assert lines == [f"Plug SE-ABC booked for 2026-12-02 09:00 from widget by {CLIENT[0]}"]
+
+
+def test_widget_book_null_removes_and_logged(caplog):
+    env = Env()
+    with caplog.at_level("INFO", logger="motorvarmare.web.app"), env.client() as c:
+        r = widget_book(c, {"password": WIDGET_PW, "departure_at": None})
+    assert r.status_code == 200
+    assert env.bus.sent == [("book", {"plug": "p1", "departure_at": None})]
+    lines = [r.getMessage() for r in caplog.records if "booking" in r.getMessage()]
+    assert lines == [f"Plug SE-ABC booking removed from widget by {CLIENT[0]}"]
+
+
+@pytest.mark.parametrize("body", [
+    {"password": WIDGET_PW},
+    {"password": WIDGET_PW, "departure_at": "x"},
+    {"password": WIDGET_PW, "departure_at": "2026-12-02T08:00:00.000Z"},
+    {"password": WIDGET_PW, "departure_at": 5},
+])
+def test_widget_book_missing_or_bad_departure_400(body):
+    env = Env()
+    with env.client() as c:
+        r = widget_book(c, body)
+    assert r.status_code == 400
+    assert r.json()["error"] == "invalid"
+    assert env.bus.sent == []
+
+
+def test_widget_book_wrong_password_401():
+    env = Env()
+    with env.client() as c:
+        r = widget_book(c, {"password": "nope", "departure_at": None})
+    assert r.status_code == 401
+    assert env.bus.sent == []
+
+
+def test_widget_book_invalid_reply_keeps_core_message(caplog):
+    env = Env(bus=FakeBus(sample_state(), sample_config(),
+                          reply=Reply.error_of("invalid", "Pick a departure within 7 days")))
+    with caplog.at_level("INFO", logger="motorvarmare.web.app"), env.client() as c:
+        r = widget_book(c, {"password": WIDGET_PW, "departure_at": "2026-12-20T08:00:00Z"})
+    assert r.status_code == 400
+    assert r.json() == {"ok": False, "error": "invalid",
+                        "message": "Pick a departure within 7 days"}
+    assert not [r for r in caplog.records if "booked" in r.getMessage()]
+
+
+def admin_book(c, departure_at, plug="p1"):
+    return c.post("/admin/api/command",
+                  json={"action": "book", "plug": plug, "departure_at": departure_at},
+                  headers=ORIGIN)
+
+
+def test_admin_command_book_forwarded_with_time_and_null():
+    env = Env()
+    with env.client() as c:
+        login(c)
+        assert admin_book(c, "2026-12-02T08:00:00Z").status_code == 200
+        assert admin_book(c, None).status_code == 200
+    assert env.bus.sent == [
+        ("book", {"plug": "p1", "departure_at": datetime(2026, 12, 2, 8, 0, tzinfo=UTC)}),
+        ("book", {"plug": "p1", "departure_at": None}),
+    ]
+    # The forwarded values must be encodable as a wire command.
+    for _, fields in env.bus.sent:
+        encode(Command("c", datetime(2026, 12, 1, tzinfo=UTC), "book", **fields))
+
+
+@pytest.mark.parametrize("value", ["x", "2026-12-02T08:00:00.000Z", 5])
+def test_admin_command_book_bad_time_400(value):
+    env = Env()
+    with env.client() as c:
+        login(c)
+        r = admin_book(c, value)
+    assert r.status_code == 400
+    assert r.json()["error"] == "invalid"
+    assert env.bus.sent == []
+
+
+def test_admin_book_logged_from_admin(caplog):
+    env = Env()
+    with caplog.at_level("INFO", logger="motorvarmare.web.app"), env.client() as c:
+        login(c)
+        admin_book(c, "2026-12-02T08:00:00Z")
+        admin_book(c, None)
+    lines = [r.getMessage() for r in caplog.records if "booking" in r.getMessage()
+             or "booked" in r.getMessage()]
+    assert lines == [f"Plug SE-ABC booked for 2026-12-02 09:00 from admin by {CLIENT[0]}",
+                     f"Plug SE-ABC booking removed from admin by {CLIENT[0]}"]
 
 
 def test_failed_switch_not_logged_as_switched(caplog):
@@ -474,6 +607,18 @@ def test_login_page_and_widget_page_render():
         assert "/static/widget.js" in widget.text
 
 
+def test_time_picker_module_is_served_as_javascript():
+    # Module scripts are refused unless served with a JavaScript type (and nosniff is set).
+    env = Env()
+    with env.client() as c:
+        for path in ("/static/timepicker.js",
+                     "/static/vendor/vanilla-js-timepicker-0.2.2/timepicker.esm.js"):
+            r = c.get(path)
+            assert r.status_code == 200, path
+            assert "javascript" in r.headers["content-type"], path
+        assert '<script type="module" src="/static/timepicker.js">' in c.get("/widget").text
+
+
 def test_admin_redirects_without_session():
     env = Env()
     with env.client() as c:
@@ -572,6 +717,7 @@ ALL_COMMANDS = {
     "rename": {"plug": "p1", "name": "SE-XYZ"},
     "reorder": {"order": ["p2", "p1"]},
     "adopt": {"prefix": "shellyplug-abc", "name": "SE-NEW"},
+    "book": {"plug": "p1", "departure_at": "2026-12-02T08:00:00Z"},
 }
 
 
@@ -584,7 +730,8 @@ def test_admin_command_forwards_all_actions():
             r = c.post("/admin/api/command", json={"action": action, **fields}, headers=ORIGIN)
             assert r.status_code == 200, action
             assert r.json() == {"ok": True}
-    sent = [(a, {k: list(v) if isinstance(v, tuple) else v for k, v in f.items()})
+    sent = [(a, {k: list(v) if isinstance(v, tuple) else to_iso(v) if isinstance(v, datetime)
+                 else v for k, v in f.items()})
             for a, f in env.bus.sent]
     assert sent == list(ALL_COMMANDS.items())
 
