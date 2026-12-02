@@ -71,7 +71,9 @@ After the run:
 1. Check that both services started cleanly: `journalctl -u motorvarmare-core -u motorvarmare-web -n 50`. There should be no warnings or errors, and `core` should log `has contact` for each adopted plug.
 2. Switch a plug on and off from admin and from the widget. The web log shows `Plug <name> switched <on|off> from <widget|admin> by <address>`.
 
-`core` configures a plug only on adopt and rename, so a deploy never changes the configuration of plugs that are already adopted. To apply a changed desired configuration to an adopted plug, rename it in admin (the same name is fine) and look for `configuration changed: …` in the `core` log. A warning `no reply to Shelly.GetConfig, configuration check will be retried` means the check is still pending; `core` retries every 30 s while the plug is reachable.
+`core` configures a plug only on adopt and rename, so a deploy never changes the configuration of plugs that are already adopted. To apply a changed desired configuration to an adopted plug, rename it in admin to a temporary name and back (admin does not send a rename to the same name) and look for `configuration changed: …` in the `core` log. A warning `no reply to Shelly.GetConfig, configuration check will be retried` means the check is still pending; `core` retries every 30 s while the plug is reachable.
+
+**Slice 2 deploy step:** after deploying slice 2, rename each adopted plug in admin to a temporary name and back, as above. Then check on the Pi that `Switch.GetConfig` shows `initial_state: restore_last` and `Sys.GetConfig` shows `location.tz: Europe/Stockholm`. `core` refuses to start if `PLUG_AUTO_OFF_SECONDS` is below 21600 (one 6 h window); the default 28800 is fine.
 
 `master` history is linear (PRs are rebase-merged), so `git pull` fast-forwards. If the clone has diverged because a branch was force-pushed, `git fetch origin && git reset --hard origin/master` is correct, since nothing on the Pi is committed.
 
@@ -98,7 +100,7 @@ Per plug, via the plug's web interface. The field names have been checked agains
    - `enable_rpc`: on (mentioned in the documentation but not in the configuration table; check that the option exists in the web interface)
 5. Note the plug's **topic prefix** (the field `topic_prefix`; the default is the device id but it may have been changed, e.g. `shellyflyg1-e4b063000001`). It is the prefix used in all MQTT topics and that links plug ↔ aircraft in the app. The device id is shown as `src` in RPC replies and may differ. The topic prefix must **not** contain `/` (the app does not handle that) and must not start with `motorvarmare`.
 
-The rest is set by `core` itself when the plug is adopted (the notifications `status_ntf` and `rpc_ntf`, `auto_off` with `PLUG_AUTO_OFF_SECONDS`, `initial_state: off`, Shelly Cloud, BLE and own AP off, name). Later deviations are shown in admin but not corrected.
+The rest is set by `core` itself when the plug is adopted (the notifications `status_ntf` and `rpc_ntf`, `auto_off` with `PLUG_AUTO_OFF_SECONDS`, `initial_state: restore_last`, `location.tz: Europe/Stockholm`, Shelly Cloud, BLE and own AP off, name). Later deviations are shown in admin but not corrected.
 
 Verify on the Pi with the account `core` (which may read and write all topics; `shelly` and `web` are restricted by the ACL). The password is read from an options file so that it is not visible in the process list:
 
@@ -108,11 +110,11 @@ printf -- '-u core\n-P %s\n' '<MQTT_CORE_PASSWORD>' > ~/.config/mosquitto_sub
 mosquitto_sub -t '#' -v
 ```
 
-The plug should show `<prefix>/online true`. When `core` has switched on `status_ntf`, the plug sends `<prefix>/status/switch:0` on every change. RPC can be tried like this (the password is then visible in the process list for a short while; use only on the Pi during a trial run): publish `{"id":1,"src":"provtest","method":"Switch.GetStatus","params":{"id":0}}` on `<prefix>/rpc` and listen on `provtest/rpc`. Verified 2026-11-29 against an Outdoor Plug S Gen3. After a reboot `output` is false (`initial_state: off`). Delete `~/.config/mosquitto_sub` afterwards.
+The plug should show `<prefix>/online true`. When `core` has switched on `status_ntf`, the plug sends `<prefix>/status/switch:0` on every change. RPC can be tried like this (the password is then visible in the process list for a short while; use only on the Pi during a trial run): publish `{"id":1,"src":"provtest","method":"Switch.GetStatus","params":{"id":0}}` on `<prefix>/rpc` and listen on `provtest/rpc`. Verified 2026-11-29 against an Outdoor Plug S Gen3. After a reboot the output is restored to its state before the reboot (`initial_state: restore_last`, set by `core` in slice 2) and a fresh `auto_off` timer starts. Delete `~/.config/mosquitto_sub` afterwards.
 
 If the plug is already adopted in the app, `core` publishes its own RPC calls with `src: "motorvarmare-core"`; they are also visible in `mosquitto_sub -t '#' -v`.
 
-**Open test case for scheduling (slice 2):** the plug's status shows a single timer. A `toggle_after` therefore probably replaces the `auto_off` timer, so that the 8 h cap does not apply while a `toggle_after` is active. This is tested before the scheduler is built.
+**Scheduling (slice 2), tested 2026-12-01 against an Outdoor Plug S Gen3 (`S3PL-20112EU`, firmware 2.2.0):** the plug has one timer. `toggle_after` replaces the `auto_off` timer and is not capped by it (`auto_off_delay` 60 and `toggle_after` 120 stayed on for 120 s), so `core` caps every `toggle_after` at `PLUG_AUTO_OFF_SECONDS`. A plug holds at most 20 schedule jobs. `core` only creates and deletes jobs whose `timespec` has a year field and leaves the plug's own jobs alone.
 
 ## Finding the router's DHCP pool (before static IP)
 
