@@ -18,7 +18,10 @@
     confirming: null,    // id of the plug whose removal awaits confirmation
     dragging: false,
     error: "",           // latest error from a command
+    booking: null,       // open booking box: { plug, time, offset, departure, error }
   };
+  var HOUR_MS = 3600000;
+  var bookForm = null;   // the open booking box, for the per-minute refresh
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -29,6 +32,14 @@
 
   function fmtTime(value) {
     return timeFmt.format(new Date(value));
+  }
+
+  function nowIso() { return new Date().toISOString(); }
+
+  // A booking counts only while its departure + 1 h has not passed (same rule as core).
+  function activeDeparture(plug) {
+    return plug.departure_at && mvBooking.isActive(nowIso(), plug.departure_at)
+      ? plug.departure_at : null;
   }
 
   function powerIcon() {
@@ -65,7 +76,7 @@
   function busy() {
     var active = document.activeElement;
     var typing = !!active && active.tagName === "INPUT" && root.contains(active);
-    return typing || state.confirming !== null || state.dragging;
+    return typing || state.confirming !== null || state.dragging || state.booking !== null;
   }
 
   // ---- commands ----
@@ -99,22 +110,26 @@
             function (err) { guard.done(); throw err; });
   }
 
-  function command(body) {
+  // Resolves to true when the command succeeded. A failure goes to onError when given
+  // (the booking box shows it in place), otherwise to the error bar.
+  function command(body, onError) {
     state.error = "";
+    var ok = false;
     return post("/admin/api/command", body)
       .catch(function () { return { status: 0, json: {} }; })
       .then(function (result) {
         if (result === null) return;
-        if (result.status !== 200) {
-          var shown = result.json.message || GENERIC_ERROR;
-          state.error = shown;
-          // The error stays for a while, but only if no newer one has replaced it.
-          setTimeout(function () {
-            if (state.error === shown) { state.error = ""; updateChrome(); }
-          }, ERROR_MS);
-        }
+        if (result.status === 200) { ok = true; return; }
+        var shown = result.json.message || GENERIC_ERROR;
+        if (onError) { onError(shown); return; }
+        state.error = shown;
+        // The error stays for a while, but only if no newer one has replaced it.
+        setTimeout(function () {
+          if (state.error === shown) { state.error = ""; updateChrome(); }
+        }, ERROR_MS);
       })
-      .then(fetchState);
+      .then(fetchState)
+      .then(function () { return ok; });
   }
 
   // ---- drawing ----
@@ -147,6 +162,15 @@
 
   function td(className, text) {
     return el("td", className, text);
+  }
+
+  function statusCell(s) {
+    var cell = td(!s || !s.reachable ? "muted" : "", statusText(s));
+    if (s && s.guard_at) {
+      cell.appendChild(el("div", "bad", "⚠ core switched it on " + fmtTime(s.guard_at) +
+                                        " – it was off inside the heating window"));
+    }
+    return cell;
   }
 
   function statusText(s) {
@@ -242,6 +266,82 @@
     return cell;
   }
 
+  // ---- booking ----
+
+  function scheduleWarning(plug, s) {
+    if (!s || s.schedule_synced !== false) return null;
+    var dep = activeDeparture(plug);
+    var notBegun = dep && Date.parse(dep) - 5 * HOUR_MS > Date.now();
+    return notBegun ? "⚠ not in the plug yet – retrying" : "⚠ old job still in the plug – retrying";
+  }
+
+  function departureCell(plug, s) {
+    var cell = td("");
+    var dep = activeDeparture(plug);
+    var line = el("div", "depline");
+    line.appendChild(el("span", dep ? "" : "muted",
+                        dep ? mvBooking.departureLabel(nowIso(), dep) : "–"));
+    var btn = el("button", "cal " + (dep ? "set" : "unset"));
+    btn.type = "button";
+    btn.setAttribute("aria-label", "Booking for " + plug.name);
+    btn.disabled = isLocked();
+    btn.appendChild(mvBookBox.calendarIcon());
+    btn.addEventListener("click", function () { openBooking(plug); });
+    line.appendChild(btn);
+    cell.appendChild(line);
+    var warning = scheduleWarning(plug, s);
+    if (warning) cell.appendChild(el("div", "bad", warning));
+    return cell;
+  }
+
+  function openBooking(plug) {
+    if (state.booking && state.booking.plug === plug.id) {
+      state.booking = null;
+    } else {
+      var dep = activeDeparture(plug);
+      var pre = dep ? mvBooking.preselect(nowIso(), dep)
+                    : { time: mvBooking.defaultTime(nowIso()), offset: null };
+      state.booking = { plug: plug.id, time: pre.time, offset: pre.offset, departure: null,
+                        error: "" };
+    }
+    render(true);
+  }
+
+  function submitBooking(plug, departure) {
+    // The box that was submitted: the reply must not touch a box opened for another plug since.
+    var submitted = state.booking;
+    submitted.error = "";
+    command({ action: "book", plug: plug.id, departure_at: departure }, function (message) {
+      submitted.error = message;
+    }).then(function (ok) {
+      if (ok && state.booking === submitted) state.booking = null;
+      render(true);
+    });
+  }
+
+  // The booking box as a row under the plug. Same content as the widget's, without a password.
+  function bookingRow(plug, columns) {
+    var existing = !!activeDeparture(plug);
+    var row = el("tr", "bookrow");
+    var cell = el("td");
+    cell.colSpan = columns;
+    var form = el("form", "bookbox");
+    mvBookBox.fill(form, {
+      name: plug.name,
+      existing: existing,
+      book: state.booking,
+      error: state.booking.error,
+      onChange: function () { form.mvUpdate(); },
+      onSubmit: function (departure) { submitBooking(plug, departure); },
+      onRemove: function () { submitBooking(plug, null); },
+      onCancel: function () { state.booking = null; render(true); },
+    });
+    bookForm = form;
+    cell.appendChild(form);
+    row.appendChild(cell);
+    return row;
+  }
+
   var dragged = null;
 
   function plugRow(plug, s, tbody) {
@@ -253,6 +353,12 @@
     handle.addEventListener("mousedown", function () { tr.draggable = true; });
     handle.addEventListener("mouseup", function () { tr.draggable = false; });
     tr.addEventListener("dragstart", function (event) {
+      if (state.booking) {  // the box row would be left behind by the move
+        state.booking = null;
+        bookForm = null;
+        var open = tbody.querySelector("tr.bookrow");
+        if (open) open.remove();
+      }
       dragged = tr;
       state.dragging = true;
       tr.classList.add("dragging");
@@ -273,7 +379,8 @@
 
     tr.appendChild(powerCell(s));
     tr.appendChild(nameCell(plug));
-    tr.appendChild(td(!s || !s.reachable ? "muted" : "", statusText(s)));
+    tr.appendChild(statusCell(s));
+    tr.appendChild(departureCell(plug, s));
     tr.appendChild(powerText(s));
     tr.appendChild(autoOffText(s));
     var reachable = s && s.reachable;
@@ -304,8 +411,9 @@
     var wrap = el("div", "scroll");
     var table = el("table");
     var head = el("tr");
-    ["", "", "Name", "Status", "Power", "auto_off", "WiFi", "Last heard",
-     "Prefix / firmware", ""].forEach(function (h) { head.appendChild(el("th", "", h)); });
+    var headings = ["", "", "Name", "Status", "Departure", "Power", "auto_off", "WiFi",
+                    "Last heard", "Prefix / firmware", ""];
+    headings.forEach(function (h) { head.appendChild(el("th", "", h)); });
     table.appendChild(el("thead")).appendChild(head);
     var tbody = el("tbody");
     tbody.addEventListener("dragover", function (event) {
@@ -318,7 +426,13 @@
       tbody.insertBefore(dragged, after ? target.nextSibling : target);
     });
     tbody.addEventListener("drop", function (event) { event.preventDefault(); });
-    plugs.forEach(function (plug) { tbody.appendChild(plugRow(plug, statuses[plug.id], tbody)); });
+    bookForm = null;
+    plugs.forEach(function (plug) {
+      tbody.appendChild(plugRow(plug, statuses[plug.id], tbody));
+      if (state.booking && state.booking.plug === plug.id) {
+        tbody.appendChild(bookingRow(plug, headings.length));
+      }
+    });
     table.appendChild(tbody);
     wrap.appendChild(table);
     panel.appendChild(wrap);
@@ -410,6 +524,9 @@
         render();
       });
   }
+
+  // Keep the booking preview current while its box is open (5 h threshold, "now" labels).
+  setInterval(function () { if (bookForm) bookForm.mvUpdate(); }, 60000);
 
   render();
   fetchState();

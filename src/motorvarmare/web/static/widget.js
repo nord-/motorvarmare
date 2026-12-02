@@ -24,6 +24,8 @@
     fetchFailed: false,
     updatedAt: null,     // Date of the latest successful fetch
     selected: null,      // id of the plug whose confirmation box is open
+    mode: "power",       // which box is open: "power" (on/off) or "book"
+    book: null,          // booking box: { time, offset, departure } (departure = the kept ISO instant)
     draft: "",           // the password while it is being typed (memory only)
     pending: {},         // id -> true while the command and the next fetch are in progress
     errors: {},          // id -> error text
@@ -101,15 +103,66 @@
     state.draft = "";
   }
 
-  function openConfirm(plug) {
-    if (state.selected === plug.id) {
+  function openConfirm(plug, mode) {
+    if (state.selected === plug.id && state.mode === mode) {
       closeConfirm();
     } else {
       state.selected = plug.id;
+      state.mode = mode;
       state.draft = "";
+      state.book = null;
+      if (mode === "book") {
+        var pre = plug.departure_at ? mvBooking.preselect(nowIso(), plug.departure_at)
+                                    : { time: mvBooking.defaultTime(nowIso()), offset: null };
+        state.book = { time: pre.time, offset: pre.offset, departure: null };
+      }
       delete state.errors[plug.id];
     }
     render(true);
+  }
+
+  function nowIso() { return new Date().toISOString(); }
+
+  // The password field is shared by all open boxes (the wide and the narrow one) and both modes.
+  function passwordInput() {
+    var input = el("input");
+    input.type = "password";
+    input.placeholder = "Password";
+    input.setAttribute("autocomplete", "current-password");
+    input.value = state.draft;
+    input.addEventListener("input", function () {
+      state.draft = input.value;
+      var others = root.querySelectorAll(".confirm input[type=password]");
+      for (var i = 0; i < others.length; i++) {
+        if (others[i] !== input) others[i].value = state.draft;
+      }
+    });
+    return input;
+  }
+
+  function refreshBookForms() {
+    var forms = root.querySelectorAll("form.bookform");
+    for (var i = 0; i < forms.length; i++) forms[i].mvUpdate();
+  }
+
+  function bookBox(plug, className) {
+    var form = el("form", "confirm bookform " + className);
+    mvBookBox.fill(form, {
+      name: plug.name,
+      existing: !!plug.departure_at,
+      book: state.book,
+      password: passwordInput(),
+      error: state.errors[plug.id],
+      onChange: refreshBookForms,
+      onSubmit: function (departure) { submitBook(plug, departure); },
+      onRemove: function () { submitBook(plug, null); },
+      onCancel: function () { closeConfirm(); render(); },
+    });
+    if (state.pending[plug.id]) {
+      var buttons = form.querySelectorAll("button");
+      for (var i = 0; i < buttons.length; i++) buttons[i].disabled = true;
+    }
+    return form;
   }
 
   function confirmBox(plug, className) {
@@ -118,18 +171,7 @@
     form.appendChild(el("b", "", (turningOn ? "Turn on " : "Turn off ") + plug.name + " now?"));
     var line = turningOn ? autoOffLine(plug) : null;
     if (line) form.appendChild(el("span", "meta hint", line));
-    var input = el("input");
-    input.type = "password";
-    input.placeholder = "Password";
-    input.setAttribute("autocomplete", "current-password");
-    input.value = state.draft;
-    input.addEventListener("input", function () {
-      state.draft = input.value;
-      var others = root.querySelectorAll(".confirm input");
-      for (var i = 0; i < others.length; i++) {
-        if (others[i] !== input) others[i].value = state.draft;
-      }
-    });
+    var input = passwordInput();
     form.appendChild(input);
     var ok = el("button", "btn", turningOn ? "Turn on" : "Turn off");
     ok.type = "submit";
@@ -160,7 +202,7 @@
     btn.appendChild(powerIcon());
     if (state.pending[plug.id]) btn.classList.add("pend");
     if (!plug.reachable || locked || state.pending[plug.id]) btn.disabled = true;
-    btn.addEventListener("click", function () { openConfirm(plug); });
+    btn.addEventListener("click", function () { openConfirm(plug, "power"); });
     node.appendChild(btn);
 
     var mid = el("div", "mid");
@@ -171,10 +213,34 @@
     node.appendChild(mid);
     node.appendChild(metaNode(plug));
 
+    node.appendChild(bookingLine(plug, locked));
+
     var open = plug.id === state.selected && !locked;
-    if (open) node.appendChild(confirmBox(plug, "in-card"));
+    if (open) node.appendChild(boxFor(plug, "in-card"));
     if (!open && state.errors[plug.id]) node.appendChild(el("div", "err", state.errors[plug.id]));
     return node;
+  }
+
+  function boxFor(plug, className) {
+    return state.mode === "book" ? bookBox(plug, className) : confirmBox(plug, className);
+  }
+
+  // The booking line under a dashed rule. The calendar button stays enabled when the plug
+  // has no contact (a booking that needs no switch is still saved).
+  function bookingLine(plug, locked) {
+    var line = el("div", "booking");
+    var booked = !!plug.departure_at;
+    line.appendChild(el("span", "btext" + (booked ? "" : " none"), booked
+      ? "✈ Departure " + mvBooking.departureLabel(nowIso(), plug.departure_at)
+      : "No booking"));
+    var btn = el("button", "cal " + (booked ? "set" : "unset"));
+    btn.type = "button";
+    btn.setAttribute("aria-label", "Booking for " + plug.name);
+    btn.appendChild(mvBookBox.calendarIcon());
+    if (locked || state.pending[plug.id]) btn.disabled = true;
+    btn.addEventListener("click", function () { openConfirm(plug, "book"); });
+    line.appendChild(btn);
+    return line;
   }
 
   // Fixed shell: heading, banner, content and footer. Only the content is rebuilt.
@@ -207,14 +273,15 @@
         if (plug.id === state.selected) selectedPlug = plug;
       });
       nodes.push(row);
-      if (selectedPlug && !isLocked()) nodes.push(confirmBox(selectedPlug, "below"));
+      if (selectedPlug && !isLocked()) nodes.push(boxFor(selectedPlug, "below"));
     }
 
     var active = document.activeElement;
     var hadFocus = !!active && active.tagName === "INPUT";
     content.replaceChildren.apply(content, nodes);
     if (focus || hadFocus) {
-      var inputs = content.querySelectorAll(".confirm input");
+      // The booking box's time field is a picker, not something to type in: focus the password.
+      var inputs = content.querySelectorAll(".confirm input:not(.vtp-input)");
       for (var i = 0; i < inputs.length; i++) {
         if (inputs[i].offsetParent !== null) { inputs[i].focus(); break; }
       }
@@ -233,6 +300,7 @@
   var seq = 0;       // latest started fetch; older responses are discarded
   var inFlight = 0;
   var lastJson = null;
+  var lastDay = null;  // Stockholm day of the last response; day labels go stale at midnight
 
   function fetchStatus() {
     var mine = ++seq;
@@ -255,8 +323,10 @@
           changed = !state.fetchFailed;
           state.fetchFailed = true;
         } else {
-          changed = result.text !== lastJson || state.fetchFailed;
+          var today = globalThis.mvDayNumber(new Date());
+          changed = result.text !== lastJson || state.fetchFailed || today !== lastDay;
           lastJson = result.text;
+          lastDay = today;
           state.status = result.data;
           state.fetchFailed = false;
           // An old reading must not carry a fresh time.
@@ -270,25 +340,55 @@
   }
 
   function submit(plug, turningOn) {
-    var password = state.draft;
+    send(plug, turningOn ? "on" : "off", {});
+  }
+
+  // departure: ISO string (book) or null (remove the booking).
+  function submitBook(plug, departure) {
+    send(plug, "book", { departure_at: departure });
+  }
+
+  // The on/off box closes at once and the power button shows the pending state. The booking
+  // box stays open until the reply, so a rejected booking does not make it vanish and reappear.
+  function send(plug, action, extra) {
     var id = plug.id;
-    closeConfirm();
+    if (state.pending[id]) return;
+    var body = Object.assign({ password: state.draft }, extra);
+    var booking = action === "book";
+    if (!booking) closeConfirm();
     delete state.errors[id];
     state.pending[id] = true;
     render();
     var guard = withTimeout();
-    fetch("/api/plug/" + encodeURIComponent(id) + "/" + (turningOn ? "on" : "off"), {
+    fetch("/api/plug/" + encodeURIComponent(id) + "/" + action, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: password }),
+      body: JSON.stringify(body),
       signal: guard.signal,
     })
-      .then(function (resp) { return resp.status; }, function () { return 0; })
-      .then(function (status) {
+      .then(function (resp) {
+        if (resp.status !== 400 || !booking) return { status: resp.status };
+        // core's reason for rejecting a booking ("Pick a departure within 7 days").
+        return resp.json().then(function (data) {
+          return { status: 400, message: data && data.message };
+        }, function () { return { status: 400 }; });
+      }, function () { return { status: 0 }; })
+      .then(function (result) {
         guard.done();
-        if (status === 200) return;
-        state.errors[id] = ERROR_TEXT[status] || GENERIC_ERROR;
-        if (status === 401 || status === 429) state.selected = id;
+        var status = result.status;
+        var boxOpen = booking && state.selected === id && state.mode === "book";
+        if (status === 200) {
+          if (boxOpen) closeConfirm();
+          return;
+        }
+        state.errors[id] = result.message || ERROR_TEXT[status] || GENERIC_ERROR;
+        if (boxOpen) {
+          state.draft = "";
+        } else if (!booking && state.selected === null && (status === 401 || status === 429)) {
+          // Reopen the failed power confirmation, but never over a box the user opened since.
+          state.selected = id;
+          state.mode = "power";
+        }
       })
       .then(fetchStatus)
       .then(function () {
@@ -296,6 +396,11 @@
         render(state.selected === id);
       });
   }
+
+  // Keep the booking preview current while its box is open (5 h threshold, "now" labels).
+  setInterval(function () {
+    if (state.selected !== null && state.mode === "book") refreshBookForms();
+  }, 60000);
 
   render();
   fetchStatus();
