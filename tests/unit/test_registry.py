@@ -154,8 +154,65 @@ def test_book_saves_departure_and_survives_reload(env, tmp_path, clock):
     assert store.load().plugs[0].departure_at is None
 
 
+def _linked(env, object_id=7):
+    from dataclasses import replace
+    _, discovery, _, reg, _ = env
+    discover(discovery, "a")
+    plug = reg.plugs[reg.adopt("pfx-a", "A").id]
+    plug.config = replace(plug.config, object_id=object_id)
+    return reg, plug
+
+
+def test_registry_departures_include_bookings_for_linked_following(env):
+    from datetime import timedelta
+    from motorvarmare.booking import Departure
+    from motorvarmare.contracts import MwBooking
+    clock = env[0]
+    reg, plug = _linked(env)
+    at = clock.now() + timedelta(hours=8)
+    assert reg.bookings is None
+    assert reg.departures(plug.config, clock.now()) == []
+    reg.bookings = (MwBooking(5, 7, at, "Test Pilot", None),
+                    MwBooking(6, 8, at, "Test Pilot", None))
+    assert reg.departures(plug.config, clock.now()) == [Departure(at, 5)]
+
+
+def test_state_carries_next_departure_and_booking_id(env):
+    from datetime import timedelta
+    from dataclasses import replace
+    from motorvarmare.contracts import MwBooking
+    clock = env[0]
+    reg, plug = _linked(env)
+    assert reg.state().plugs[0].next_departure_at is None
+    at = clock.now() + timedelta(hours=8)
+    reg.bookings = (MwBooking(5, 7, at, "Test Pilot", None),)
+    s = reg.state().plugs[0]
+    assert (s.next_departure_at, s.next_booking_id) == (at, 5)
+    manual = at - timedelta(hours=1)
+    plug.config = replace(plug.config, departure_at=manual)
+    s = reg.state().plugs[0]
+    assert (s.next_departure_at, s.next_booking_id) == (manual, None)
+
+
 def test_book_unknown_plug(env):
     reg = env[3]
     with pytest.raises(RegistryError) as e:
         reg.book("nope", None)
+    assert e.value.code == "unknown_plug"
+
+
+def test_link_saves_object_id_and_follow(env):
+    _, discovery, store, reg, _ = env
+    discover(discovery, "a")
+    pid = reg.adopt("pfx-a", "A").id
+    reg.link(pid, 0, False)
+    assert (reg.plugs[pid].config.object_id, reg.plugs[pid].config.follow_myweblog) == (0, False)
+    assert store.load().plugs[0].object_id == 0
+    reg.link(pid, None, True)
+    assert reg.plugs[pid].config.object_id is None
+
+
+def test_link_unknown_plug(env):
+    with pytest.raises(RegistryError) as e:
+        env[3].link("nope", 1, True)
     assert e.value.code == "unknown_plug"

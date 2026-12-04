@@ -8,6 +8,7 @@ clock do not move calculated times.
 from collections import deque
 from datetime import datetime, timedelta
 
+from motorvarmare.booking import Departure
 from motorvarmare.clock import Clock
 from motorvarmare.contracts import LowPower, PlugConfig, PlugStatus
 from motorvarmare.core.shelly import DeviceInfo, DeviceStatus, SwitchConfig, SwitchStatus
@@ -84,7 +85,7 @@ class Plug:
         self.schedule_synced: bool | None = None
         self.guard_at: datetime | None = None
         self.next_on_at: datetime | None = None
-        self.start_confirmed = False  # survives loss of contact
+        self.confirmed: set[datetime] = set()  # window starts; survives loss of contact
 
     @property
     def contact(self) -> Contact:
@@ -253,13 +254,15 @@ class Plug:
             since = t
         return since is not None and self._clock.monotonic() - since >= low_power.seconds
 
-    def snapshot(self, low_power: LowPower) -> PlugStatus:
+    def snapshot(self, low_power: LowPower, next_dep: Departure | None = None) -> PlugStatus:
         mono = self._clock.monotonic()
         cfg = self.config
         now = self._clock.now()
         next_on = self.next_on_at if self.next_on_at is not None and self.next_on_at > now else None
         schedule = dict(schedule_synced=self.schedule_synced, guard_at=self.guard_at,
-                        next_on_at=next_on)
+                        next_on_at=next_on,
+                        next_departure_at=None if next_dep is None else next_dep.at,
+                        next_booking_id=None if next_dep is None else next_dep.booking_id)
         delay = None if self._auto_off_delay is None else int(self._auto_off_delay)
         if not self._reachable():
             self._lost_contact()

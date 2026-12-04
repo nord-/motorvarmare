@@ -16,6 +16,7 @@ STATE_EXAMPLE = {
         "next_on_at": None,
         "rssi": -61, "last_seen": "2026-11-29T07:41:01Z", "fw": "1.4.4",
         "schedule_synced": True, "guard_at": "2026-11-29T13:00:00Z",
+        "next_departure_at": "2026-11-30T08:00:00Z", "next_booking_id": 41,
     }],
     "discovered": [{
         "prefix": "shellyoutdoorsg3-e4b063d7c0a1", "model": "S3PL-30116EU",
@@ -169,3 +170,86 @@ def test_book_command_with_milliseconds_is_invalid():
            b'"departure_at":"2026-12-02T08:00:00.000Z"}')
     with pytest.raises(c.ContractError):
         c.decode_command(raw)
+
+
+def test_config_without_link_fields_reads_as_unlinked():
+    raw = (b'{"v":1,"plugs":[{"id":"a","prefix":"p","device_id":"d","name":"n"}],'
+           b'"low_power":{"watts":20,"seconds":60}}')
+    plug = c.decode_config(raw).plugs[0]
+    assert (plug.object_id, plug.follow_myweblog) == (None, True)
+
+
+def test_config_link_round_trip():
+    cfg = c.Config(plugs=(c.PlugConfig("a", "p", "d", "n", object_id=0, follow_myweblog=False),))
+    back = c.decode_config(c.encode(cfg))
+    assert back == cfg
+    assert (back.plugs[0].object_id, back.plugs[0].follow_myweblog) == (0, False)
+
+
+def test_state_next_departure_round_trip_and_optional():
+    state = c.decode_state(json.dumps(STATE_EXAMPLE).encode())
+    assert state.plugs[0].next_departure_at == datetime(2026, 11, 30, 8, 0, tzinfo=UTC)
+    assert state.plugs[0].next_booking_id == 41
+    ex = json.loads(json.dumps(STATE_EXAMPLE))
+    del ex["plugs"][0]["next_departure_at"], ex["plugs"][0]["next_booking_id"]
+    old = c.decode_state(json.dumps(ex).encode())
+    assert (old.plugs[0].next_departure_at, old.plugs[0].next_booking_id) == (None, None)
+
+
+@pytest.mark.parametrize("object_id", [7, 0, None])
+def test_link_command_round_trip(object_id):
+    command = c.Command("c", datetime(2026, 12, 1, 10, 0, tzinfo=UTC), "link",
+                        plug="a", object_id=object_id, follow=False)
+    assert c.decode_command(c.encode(command)) == command
+
+
+@pytest.mark.parametrize("body", [
+    '"object_id":true,"follow":true', '"object_id":-1,"follow":true',
+    '"object_id":"7","follow":true', '"object_id":7,"follow":1', '"object_id":7',
+    '"follow":true'])
+def test_link_command_invalid(body):
+    raw = ('{"v":1,"id":"c","sent_at":"2026-12-01T10:00:00Z","action":"link","plug":"a",'
+           + body + '}').encode()
+    with pytest.raises(c.ContractError):
+        c.decode_command(raw)
+
+
+def _myweblog_data(**kw):
+    values = dict(
+        last_attempt_at=datetime(2026, 12, 3, 9, 0, tzinfo=UTC),
+        next_at=datetime(2026, 12, 3, 9, 30, tzinfo=UTC),
+        error=None,
+        fetched_at=datetime(2026, 12, 3, 9, 0, tzinfo=UTC),
+        objects=(c.MwObject(0, "SE-XAA", "C172", True), c.MwObject(5, None, None, False)),
+        bookings=(c.MwBooking(41, 0, datetime(2026, 12, 4, 8, 0, tzinfo=UTC),
+                              "Test Pilot", "private"),
+                  c.MwBooking(42, 5, datetime(2026, 12, 4, 9, 0, tzinfo=UTC), None, None)))
+    values.update(kw)
+    return c.MyweblogData(**values)
+
+
+def test_myweblog_data_round_trip_with_results():
+    data = _myweblog_data()
+    assert c.decode_myweblog_data(c.encode(data)) == data
+    assert json.loads(c.encode(data))["bookings"][0]["start_at"] == "2026-12-04T08:00:00Z"
+
+
+@pytest.mark.parametrize("error", [None, "unauthorized", "unavailable"])
+def test_myweblog_data_null_results_round_trip(error):
+    data = _myweblog_data(error=error, fetched_at=None, objects=None, bookings=None)
+    assert c.decode_myweblog_data(c.encode(data)) == data
+
+
+def test_myweblog_data_rejects_bad_error_code():
+    ex = json.loads(c.encode(_myweblog_data()))
+    ex["error"] = "boom"
+    with pytest.raises(c.ContractError):
+        c.decode_myweblog_data(json.dumps(ex).encode())
+
+
+def test_myweblog_constants():
+    assert c.TOPIC_MYWEBLOG_DATA == "motorvarmare/myweblog/data"
+    assert c.TOPIC_MYWEBLOG_ONLINE == "motorvarmare/myweblog/online"
+    assert c.TOPIC_MYWEBLOG_FETCH == "motorvarmare/myweblog/fetch"
+    assert c.MYWEBLOG_MQTT_CLIENT_ID == "motorvarmare-myweblog"
+    assert c.FETCH_MIN_SECONDS == 60
