@@ -108,3 +108,44 @@ test("test_default_time_five_hours_rounded_up_to_ten_minutes", () => {
   assert.equal(b.defaultTime(late), "03:30");
   assert.equal(b.resolve(late, b.defaultTime(late), null), "2026-12-02T02:30:00Z");
 });
+
+// Slice 3: the departure texts that tell a MyWeblog booking from a manual one.
+test("test_next_departure_line_myweblog", () => {
+  const plug = { next_departure_at: "2026-12-01T13:00:00Z", next_departure_source: "myweblog" };
+  assert.equal(b.nextDepartureLine(NOW, plug), "✈ Booked today 14:00");
+});
+
+test("test_next_departure_line_manual", () => {
+  const plug = { next_departure_at: "2026-12-02T13:00:00Z", next_departure_source: "manual" };
+  assert.equal(b.nextDepartureLine(NOW, plug), "✈ Departure tomorrow 14:00");
+});
+
+test("test_next_departure_line_none", () => {
+  const plug = { next_departure_at: null, next_departure_source: null };
+  assert.equal(b.nextDepartureLine(NOW, plug), "No booking");
+});
+
+test("test_admin_departure_text_manual", () => {
+  assert.equal(b.adminDepartureText(NOW, "2026-12-01T13:00:00Z", null, null), "today 14:00");
+});
+
+test("test_admin_departure_text_myweblog_full", () => {
+  const nb = { booker: "Test Pilot", booking_type: "Rental" };
+  assert.equal(b.adminDepartureText(NOW, "2026-12-01T13:00:00Z", 7, nb),
+               "Booked today 14:00, Test Pilot (Rental)");
+});
+
+test("test_admin_departure_text_myweblog_null_fallbacks", () => {
+  const at = "2026-12-01T13:00:00Z";
+  assert.equal(b.adminDepartureText(NOW, at, 7, { booker: null, booking_type: "Rental" }),
+               "Booked today 14:00 (Rental)");
+  assert.equal(b.adminDepartureText(NOW, at, 7, { booker: "Test Pilot", booking_type: null }),
+               "Booked today 14:00, Test Pilot");
+  assert.equal(b.adminDepartureText(NOW, at, 7, { booker: null, booking_type: null }),
+               "Booked today 14:00");
+  assert.equal(b.adminDepartureText(NOW, at, 7, null), "Booked today 14:00");
+});
+
+test("test_admin_departure_text_none", () => {
+  assert.equal(b.adminDepartureText(NOW, null, null, null), "–");
+});

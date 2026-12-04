@@ -20,7 +20,6 @@
     error: "",           // latest error from a command
     booking: null,       // open booking box: { plug, time, offset, departure, error }
   };
-  var HOUR_MS = 3600000;
   var bookForm = null;   // the open booking box, for the per-minute refresh
 
   function el(tag, className, text) {
@@ -75,7 +74,9 @@
   // The page is not redrawn while a field, a confirmation or a drag is active.
   function busy() {
     var active = document.activeElement;
-    var typing = !!active && active.tagName === "INPUT" && root.contains(active);
+    // An open dropdown (a focused SELECT) must not be replaced either.
+    var typing = !!active && (active.tagName === "INPUT" || active.tagName === "SELECT") &&
+                 root.contains(active);
     return typing || state.confirming !== null || state.dragging || state.booking !== null;
   }
 
@@ -266,21 +267,80 @@
     return cell;
   }
 
-  // ---- booking ----
+  // ---- MyWeblog link ----
 
-  function scheduleWarning(plug, s) {
-    if (!s || s.schedule_synced !== false) return null;
-    var dep = activeDeparture(plug);
-    var notBegun = dep && Date.parse(dep) - 5 * HOUR_MS > Date.now();
-    return notBegun ? "⚠ not in the plug yet – retrying" : "⚠ old job still in the plug – retrying";
+  function sendLink(plug, objectId, follow) {
+    command({ action: "link", plug: plug.id, object_id: objectId, follow: follow });
   }
 
+  function linkedId(plug) {
+    return plug.object_id === undefined ? null : plug.object_id;
+  }
+
+  function aircraftCell(plug) {
+    var cell = td("");
+    var objects = state.data && state.data.myweblog ? state.data.myweblog.objects : null;
+    var linked = linkedId(plug);
+    var select = el("select", "ac");
+    select.setAttribute("aria-label", "Aircraft for " + plug.name);
+    if (objects === null || objects === undefined) {
+      // The aircraft list has not been fetched: show the current link, read-only.
+      select.disabled = true;
+      var opt = el("option", "", linked === null ? "–" : "#" + linked);
+      select.appendChild(opt);
+      cell.appendChild(select);
+      return cell;
+    }
+    select.disabled = isLocked();
+    mvMyweblog.aircraftOptions(objects, linked).forEach(function (o) {
+      var option = el("option", "", o.label);
+      option.value = o.value;
+      select.appendChild(option);
+    });
+    select.value = linked === null ? "" : String(linked);
+    select.addEventListener("change", function () {
+      select.blur();  // release focus so the page can be redrawn once the reply is in
+      var choice = mvMyweblog.linkChoice(select.value, plug.follow_myweblog !== false);
+      sendLink(plug, choice.object_id, choice.follow);
+    });
+    cell.appendChild(select);
+    return cell;
+  }
+
+  function followCell(plug) {
+    var cell = td("");
+    var linked = linkedId(plug);
+    var box = el("input", "sw");
+    box.type = "checkbox";
+    box.setAttribute("role", "switch");
+    box.setAttribute("aria-label", "Follow MyWeblog for " + plug.name);
+    box.checked = plug.follow_myweblog !== false;
+    box.disabled = linked === null || isLocked();
+    box.addEventListener("change", function () {
+      box.blur();
+      sendLink(plug, linked, box.checked);
+    });
+    cell.appendChild(box);
+    return cell;
+  }
+
+  // ---- booking ----
+
+  function scheduleWarning(s) {
+    return s && s.schedule_synced === false ? "⚠ plug schedule out of step – retrying" : null;
+  }
+
+  // The calendar button follows the manual booking; the text shows the next departure,
+  // manual or from MyWeblog.
   function departureCell(plug, s) {
     var cell = td("");
     var dep = activeDeparture(plug);
+    var nextAt = s ? s.next_departure_at : null;
     var line = el("div", "depline");
-    line.appendChild(el("span", dep ? "" : "muted",
-                        dep ? mvBooking.departureLabel(nowIso(), dep) : "–"));
+    line.appendChild(el("span", nextAt ? "" : "muted",
+                        mvBooking.adminDepartureText(nowIso(), nextAt,
+                                                     s ? s.next_booking_id : null,
+                                                     s ? s.next_booking : null)));
     var btn = el("button", "cal " + (dep ? "set" : "unset"));
     btn.type = "button";
     btn.setAttribute("aria-label", "Booking for " + plug.name);
@@ -289,7 +349,7 @@
     btn.addEventListener("click", function () { openBooking(plug); });
     line.appendChild(btn);
     cell.appendChild(line);
-    var warning = scheduleWarning(plug, s);
+    var warning = scheduleWarning(s);
     if (warning) cell.appendChild(el("div", "bad", warning));
     return cell;
   }
@@ -380,6 +440,8 @@
     tr.appendChild(powerCell(s));
     tr.appendChild(nameCell(plug));
     tr.appendChild(statusCell(s));
+    tr.appendChild(aircraftCell(plug));
+    tr.appendChild(followCell(plug));
     tr.appendChild(departureCell(plug, s));
     tr.appendChild(powerText(s));
     tr.appendChild(autoOffText(s));
@@ -411,7 +473,7 @@
     var wrap = el("div", "scroll");
     var table = el("table");
     var head = el("tr");
-    var headings = ["", "", "Name", "Status", "Departure", "Power", "auto_off", "WiFi",
+    var headings = ["", "", "Name", "Status", "Aircraft", "MyWeblog", "Departure", "Power", "auto_off", "WiFi",
                     "Last heard", "Prefix / firmware", ""];
     headings.forEach(function (h) { head.appendChild(el("th", "", h)); });
     table.appendChild(el("thead")).appendChild(head);
@@ -467,6 +529,37 @@
     return item;
   }
 
+  function fetchNow() {
+    state.error = "";
+    post("/admin/api/myweblog/fetch", {})
+      .catch(function () { return { status: 0, json: {} }; })
+      .then(function (result) {
+        if (result === null) return;
+        if (result.status !== 200) {
+          var shown = result.json.message || GENERIC_ERROR;
+          state.error = shown;
+          setTimeout(function () {
+            if (state.error === shown) { state.error = ""; updateChrome(); }
+          }, ERROR_MS);
+        }
+      })
+      .then(fetchState);
+  }
+
+  // The MyWeblog status line, a Fetch now button and the error lines (in red).
+  function myweblogItems(mw) {
+    var items = [el("span", "", mvMyweblog.statusText(nowIso(), mw))];
+    var btn = el("button", "btn sec", "Fetch now");
+    btn.type = "button";
+    btn.disabled = !mw.fetch_allowed;
+    btn.addEventListener("click", fetchNow);
+    items.push(btn);
+    mvMyweblog.errorLines(nowIso(), mw).forEach(function (line) {
+      items.push(el("span", "bad", line));
+    });
+    return items;
+  }
+
   function updateChrome() {
     var d = state.data;
     errorBar.hidden = !(state.error || state.fetchFailed);
@@ -484,6 +577,7 @@
         var url = el("span", "mono", d.public_url.replace(/\/+$/, "") + "/widget");
         items.push(sysItem("Widget", url));
       }
+      if (d.myweblog) items.push.apply(items, myweblogItems(d.myweblog));
     }
     sys.replaceChildren.apply(sys, items);
   }

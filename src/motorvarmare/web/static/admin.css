@@ -35,6 +35,10 @@ td.act .btn + .btn { margin-left: 4px; }
 .bad { color: #c92a2a; }
 .muted { color: #9aa5b1; }
 input.nm { width: 110px; padding: 3px 6px; border: 1px solid #c4cbd2; border-radius: 4px; font-size: 13px; font-weight: 600; }
+select.ac { max-width: 170px; padding: 3px 6px; border: 1px solid #c4cbd2; border-radius: 4px; font-size: 13px; background: #fff; }
+select.ac:disabled { color: #9aa5b1; background: #f5f7fa; }
+input.sw { width: 18px; height: 18px; vertical-align: middle; cursor: pointer; }
+input.sw:disabled { cursor: default; }
 .handle { color: #9aa5b1; cursor: grab; user-select: none; }
 
 .btn { padding: 4px 10px; border-radius: 5px; border: none; background: #1ea5d6; color: #fff; font-weight: 600; font-size: 12px; cursor: pointer; }

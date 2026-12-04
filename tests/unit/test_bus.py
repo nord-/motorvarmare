@@ -1,8 +1,13 @@
 import asyncio
+import json
+from datetime import UTC, datetime
 
 from helpers import FakeClock
 from motorvarmare.contracts import (
     TOPIC_COMMAND,
+    TOPIC_MYWEBLOG_DATA,
+    TOPIC_MYWEBLOG_FETCH,
+    TOPIC_MYWEBLOG_ONLINE,
     WEB_CLIENT_ID,
     Config,
     Reply,
@@ -73,7 +78,8 @@ def test_start_subscribes_and_stop_stops():
         m = FakeMqtt.instances[0]
         assert m.args == ("h", 1883, "web", "pw", WEB_CLIENT_ID, None)
         assert m.subs == ["motorvarmare/state", "motorvarmare/config",
-                          "motorvarmare/core/online", "motorvarmare/reply/#"]
+                          "motorvarmare/core/online", "motorvarmare/myweblog/data",
+                          "motorvarmare/myweblog/online", "motorvarmare/reply/#"]
         assert m.started
         await bus.stop()
         assert m.stopped
@@ -231,4 +237,73 @@ def test_stop_resolves_pending_with_internal(clock):
         await bus.stop()
         assert (await task) == Reply.error_of("internal")
         assert bus._pending == {}
+    run(go())
+
+
+# --- MyWeblog ---------------------------------------------------------------------
+
+
+def _data_msg(bookings=True, last_attempt="2026-12-03T10:00:00Z", error=None):
+    d = {"v": 1, "last_attempt_at": last_attempt, "next_at": "2026-12-03T10:30:00Z",
+         "error": error, "fetched_at": None, "objects": None, "bookings": None}
+    if bookings:
+        d.update(fetched_at=last_attempt,
+                 objects=[{"id": 7, "registration": "SE-XAA", "type_designator": "C172",
+                           "active": True}],
+                 bookings=[{"id": 11, "object_id": 7, "start_at": "2026-12-04T08:00:00Z",
+                            "booker": "Test Pilot", "booking_type": "Flight"}])
+    return Message(TOPIC_MYWEBLOG_DATA, json.dumps(d).encode(), True)
+
+
+def test_bus_keeps_last_results_when_data_has_null_bookings(clock):
+    bus = make_bus(clock)
+    assert bus.myweblog() is None
+    bus.handle(_data_msg())
+    good = bus.myweblog()
+    assert good.bookings[0].id == 11
+    bus.handle(_data_msg(bookings=False, last_attempt="2026-12-03T10:30:00Z",
+                         error="unavailable"))
+    now = bus.myweblog()
+    assert now.error == "unavailable"
+    assert now.last_attempt_at == datetime(2026, 12, 3, 10, 30, tzinfo=UTC)
+    assert now.fetched_at == good.fetched_at
+    assert now.objects == good.objects and now.bookings == good.bookings
+
+
+def test_bus_myweblog_data_without_earlier_results_stays_null(clock):
+    bus = make_bus(clock)
+    bus.handle(_data_msg(bookings=False, error="unauthorized"))
+    assert bus.myweblog().bookings is None and bus.myweblog().objects is None
+
+
+def test_bus_ignores_invalid_myweblog_data(clock):
+    bus = make_bus(clock)
+    bus.handle(Message(TOPIC_MYWEBLOG_DATA, b"not json", True))
+    assert bus.myweblog() is None
+
+
+def test_bus_myweblog_online(clock):
+    bus = make_bus(clock)
+    assert bus.myweblog_online() is False
+    bus.handle(Message(TOPIC_MYWEBLOG_ONLINE, b"true", True))
+    assert bus.myweblog_online() is True
+    bus.handle(Message(TOPIC_MYWEBLOG_ONLINE, b"false", True))
+    assert bus.myweblog_online() is False
+    bus.handle(Message(TOPIC_MYWEBLOG_ONLINE, b"true", True))
+    bus.handle(Message(TOPIC_MYWEBLOG_ONLINE, b"garbage", True))
+    assert bus.myweblog_online() is True  # invalid input is ignored
+
+
+def test_bus_request_fetch_publishes(clock):
+    async def go():
+        bus = make_bus(clock)
+        assert bus.request_fetch() is False  # not started
+        await bus.start()
+        m = FakeMqtt.instances[0]
+        assert bus.request_fetch() is True
+        topic, payload, retain = m.published[-1]
+        assert topic == TOPIC_MYWEBLOG_FETCH and retain is False
+        assert json.loads(payload) == {"v": 1, "sent_at": "2026-11-29T07:00:00Z"}
+        m.connected = False
+        assert bus.request_fetch() is False
     run(go())

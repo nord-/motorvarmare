@@ -4,15 +4,15 @@ import asyncio
 import json
 import re
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
 
 from helpers import FakeClock
-from motorvarmare.contracts import (ACTION_FIELDS, ERROR_MESSAGES, Command, Config, Reply,
-                                    encode, to_iso)
+from motorvarmare.contracts import (ACTION_FIELDS, ERROR_MESSAGES, Command, Config, MwBooking,
+                                    MwObject, MyweblogData, Reply, encode, to_iso)
 from motorvarmare.settings import DEFAULT_FRAME_ANCESTORS, WebSettings
 from motorvarmare.web.app import ERROR_STATUS, MAX_BODY_BYTES, WIDGET_BUCKET, create_app
 from motorvarmare.web.auth import PasswordChecker, hash_password
@@ -86,14 +86,45 @@ def test_api_status_never_leaks():
     assert r.status_code == 200
     body = r.json()
     assert set(body) == {"core_online", "stale", "plugs"}
-    allowed = {"id", "name", "reachable", "output", "apower", "low_power", "auto_off_ok",
-               "auto_off_delay", "auto_off_at", "next_on_at", "departure_at"}
     assert [p["id"] for p in body["plugs"]] == ["p1", "p2", "p3", "p4"]
-    for plug in body["plugs"]:
-        assert set(plug) == allowed
     for word in ("prefix", "rssi", "fw", "discovered", "device_id", "last_seen", "fake-"):
         assert word not in r.text
     assert body["plugs"][0]["auto_off_at"] == "2026-11-29T13:32:00Z"
+
+
+def _state_with_departures(**kw):
+    state = sample_state()
+    return replace(state, plugs=tuple(replace(p, **kw.get(p.id, {})) for p in state.plugs))
+
+
+def test_api_status_plug_keys_are_exactly():
+    state = _state_with_departures(p1=dict(
+        next_departure_at=datetime(2026, 11, 30, 9, 0, tzinfo=UTC), next_booking_id=11))
+    env = Env(FakeBus(state, sample_config(), myweblog=_myweblog()))
+    with env.client() as c:
+        r = c.get("/api/status")
+    expected = {"id", "name", "reachable", "output", "apower", "low_power", "auto_off_ok",
+                "auto_off_delay", "auto_off_at", "next_on_at", "departure_at",
+                "next_departure_at", "next_departure_source"}
+    for plug in r.json()["plugs"]:
+        assert set(plug) == expected
+    for word in ("next_booking_id", "booker", "booking_type", "Test Pilot", "Flight"):
+        assert word not in r.text
+
+
+def test_api_status_next_departure_source():
+    state = _state_with_departures(
+        p1=dict(next_departure_at=datetime(2026, 11, 30, 9, 0, tzinfo=UTC), next_booking_id=11),
+        p2=dict(next_departure_at=datetime(2026, 11, 30, 10, 0, tzinfo=UTC)))
+    env = Env(FakeBus(state, sample_config()))
+    with env.client() as c:
+        plugs = {p["id"]: p for p in c.get("/api/status").json()["plugs"]}
+    assert plugs["p1"]["next_departure_at"] == "2026-11-30T09:00:00Z"
+    assert plugs["p1"]["next_departure_source"] == "myweblog"
+    assert plugs["p2"]["next_departure_at"] == "2026-11-30T10:00:00Z"
+    assert plugs["p2"]["next_departure_source"] == "manual"
+    assert plugs["p3"]["next_departure_at"] is None
+    assert plugs["p3"]["next_departure_source"] is None
 
 
 def _config_with_departures(**departures):
@@ -648,12 +679,135 @@ def test_admin_state_contents():
     assert r.headers["cache-control"] == "no-store"
     body = r.json()
     assert set(body) == {"core_online", "stale", "state_age_seconds", "public_url",
-                         "state", "config"}
+                         "state", "config", "myweblog"}
     assert body["public_url"] == PUBLIC_URL
     assert body["core_online"] is True and body["stale"] is False
     assert body["state_age_seconds"] == 5.0
     assert body["state"]["plugs"][0]["rssi"] == -60
     assert body["config"]["plugs"][0]["prefix"] == "fake-prefix-p1"
+
+
+ATTEMPT = datetime(2026, 11, 29, 6, 59, 30, tzinfo=UTC)  # 30 s before the FakeClock's now
+
+
+def _myweblog(last_attempt=ATTEMPT, error=None):
+    objects = (MwObject(7, "SE-XAA", "C172", True), MwObject(8, None, None, False))
+    bookings = (MwBooking(11, 7, datetime(2026, 11, 30, 9, 0, tzinfo=UTC), "Test Pilot", "Flight"),)
+    return MyweblogData(last_attempt, last_attempt + timedelta(minutes=30), error,
+                        last_attempt, objects, bookings)
+
+
+def test_admin_state_myweblog_section():
+    env = Env(FakeBus(sample_state(), sample_config(), myweblog=_myweblog(error="unavailable")))
+    with env.client() as c:
+        login(c)
+        section = c.get("/admin/api/state").json()["myweblog"]
+    assert section == {
+        "online": True, "last_attempt_at": "2026-11-29T06:59:30Z",
+        "fetched_at": "2026-11-29T06:59:30Z", "next_at": "2026-11-29T07:29:30Z",
+        "error": "unavailable", "fetch_allowed": False,
+        "objects": [{"id": 7, "registration": "SE-XAA", "type_designator": "C172",
+                     "active": True},
+                    {"id": 8, "registration": None, "type_designator": None, "active": False}]}
+
+
+def test_admin_state_myweblog_section_without_data():
+    env = Env(FakeBus(sample_state(), sample_config(), myweblog_online=False))
+    with env.client() as c:
+        login(c)
+        section = c.get("/admin/api/state").json()["myweblog"]
+    assert section == {"online": False, "last_attempt_at": None, "fetched_at": None,
+                       "next_at": None, "error": None, "objects": None, "fetch_allowed": False}
+
+
+def test_admin_state_fetch_allowed_60s():
+    def allowed(online=True, **kw):
+        env = Env(FakeBus(sample_state(), sample_config(), myweblog=_myweblog(**kw),
+                          myweblog_online=online))
+        with env.client() as c:
+            login(c)
+            return c.get("/admin/api/state").json()["myweblog"]["fetch_allowed"]
+    now = datetime(2026, 11, 29, 7, 0, tzinfo=UTC)
+    assert allowed(last_attempt=now - timedelta(seconds=59)) is False
+    assert allowed(last_attempt=now - timedelta(seconds=60)) is True
+    assert allowed(last_attempt=now - timedelta(seconds=60), online=False) is False
+    env = Env(FakeBus(sample_state(), sample_config(), myweblog_online=True))
+    with env.client() as c:
+        login(c)
+        assert c.get("/admin/api/state").json()["myweblog"]["fetch_allowed"] is True
+
+
+def test_admin_state_next_booking_per_plug():
+    state = _state_with_departures(p1=dict(next_booking_id=11), p2=dict(next_booking_id=99))
+    env = Env(FakeBus(state, sample_config(), myweblog=_myweblog()))
+    with env.client() as c:
+        login(c)
+        plugs = {p["id"]: p for p in c.get("/admin/api/state").json()["state"]["plugs"]}
+    assert plugs["p1"]["next_booking"] == {"booker": "Test Pilot", "booking_type": "Flight"}
+    assert plugs["p2"]["next_booking"] is None  # id not among the bookings
+    assert plugs["p3"]["next_booking"] is None
+
+
+def test_fetch_route_requires_session_and_origin():
+    env = Env()
+    with env.client() as c:
+        assert c.post("/admin/api/myweblog/fetch", headers=ORIGIN).status_code == 401
+        login(c)
+        assert c.post("/admin/api/myweblog/fetch").status_code == 403
+        r = c.post("/admin/api/myweblog/fetch", headers={"Origin": "https://evil.example"})
+        assert r.status_code == 403
+    assert env.bus.fetches == 0
+
+
+def test_fetch_route_publishes():
+    env = Env()
+    with env.client() as c:
+        login(c)
+        r = c.post("/admin/api/myweblog/fetch", headers=ORIGIN)
+        assert r.status_code == 200 and r.json() == {"ok": True}
+        env.bus.fetch_ok = False
+        r = c.post("/admin/api/myweblog/fetch", headers=ORIGIN)
+    assert r.status_code == 500 and r.json()["error"] == "internal"
+    assert env.bus.fetches == 2
+
+
+@pytest.mark.parametrize("fields, valid", [
+    ({"plug": "p1", "object_id": 7, "follow": True}, True),
+    ({"plug": "p1", "object_id": 0, "follow": False}, True),
+    ({"plug": "p1", "object_id": None, "follow": True}, True),
+    ({"plug": "p1", "object_id": True, "follow": True}, False),
+    ({"plug": "p1", "object_id": -1, "follow": True}, False),
+    ({"plug": "p1", "object_id": "7", "follow": True}, False),
+    ({"plug": "p1", "object_id": 7.0, "follow": True}, False),
+    ({"plug": "p1", "follow": True}, False),
+    ({"plug": "p1", "object_id": 7}, False),
+    ({"plug": "p1", "object_id": 7, "follow": 1}, False),
+    ({"plug": "p1", "object_id": 7, "follow": None}, False),
+    ({"object_id": 7, "follow": True}, False),
+])
+def test_link_validation(fields, valid):
+    env = Env()
+    with env.client() as c:
+        login(c)
+        r = c.post("/admin/api/command", json={"action": "link", **fields}, headers=ORIGIN)
+    assert (r.status_code == 200) is valid
+    assert len(env.bus.sent) == (1 if valid else 0)
+    if valid:
+        assert env.bus.sent[0] == ("link", fields)
+
+
+def test_link_logged_without_names(caplog):
+    env = Env()
+    with caplog.at_level("INFO", logger="motorvarmare.web.app"), env.client() as c:
+        login(c)
+        c.post("/admin/api/command", headers=ORIGIN,
+               json={"action": "link", "plug": "p1", "object_id": 7, "follow": False})
+        c.post("/admin/api/command", headers=ORIGIN,
+               json={"action": "link", "plug": "p2", "object_id": None, "follow": True})
+    lines = [r.getMessage() for r in caplog.records if "link set" in r.getMessage()]
+    assert lines == [
+        "Plug SE-ABC link set: object 7, MyWeblog off from admin by 203.0.113.5",
+        "Plug SE-DEF link set: object none, MyWeblog on from admin by 203.0.113.5"]
 
 
 def test_admin_state_null_without_state():
@@ -718,6 +872,7 @@ ALL_COMMANDS = {
     "reorder": {"order": ["p2", "p1"]},
     "adopt": {"prefix": "shellyplug-abc", "name": "SE-NEW"},
     "book": {"plug": "p1", "departure_at": "2026-12-02T08:00:00Z"},
+    "link": {"plug": "p1", "object_id": 7, "follow": True},
 }
 
 

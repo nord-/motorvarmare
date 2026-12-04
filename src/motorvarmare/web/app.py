@@ -6,7 +6,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -22,8 +22,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from motorvarmare import booking
 from motorvarmare.clock import Clock
-from motorvarmare.contracts import (ACTION_FIELDS, ERROR_MESSAGES, ContractError, Reply, encode,
-                                    from_iso, to_iso)
+from motorvarmare.contracts import (ACTION_FIELDS, ERROR_MESSAGES, FETCH_MIN_SECONDS,
+                                    ContractError, PlugStatus, Reply, encode, from_iso, to_iso)
 from motorvarmare.settings import WebSettings
 from motorvarmare.web.auth import origin_ok, session_fingerprint
 from motorvarmare.web.bus import Bus
@@ -77,12 +77,20 @@ def _departures(bus: Bus, now: datetime) -> dict[str, str | None]:
     return result
 
 
+def _departure_source(plug: PlugStatus) -> str | None:
+    if plug.next_booking_id is not None:
+        return "myweblog"
+    return None if plug.next_departure_at is None else "manual"
+
+
 def public_status(bus: Bus, now: datetime) -> dict[str, Any]:
     state = bus.state()
     departures = _departures(bus, now)
     plugs = None if state is None else [
         {**{name: _plain_value(getattr(p, name)) for name in PUBLIC_PLUG_FIELDS},
-         "departure_at": departures.get(p.id)}
+         "departure_at": departures.get(p.id),
+         "next_departure_at": _plain_value(p.next_departure_at),
+         "next_departure_source": _departure_source(p)}
         for p in state.plugs]
     return {"core_online": bus.core_online(), "stale": bus.is_stale(), "plugs": plugs}
 
@@ -143,6 +151,13 @@ def _valid_fields(action: Any, fields: dict[str, Any]) -> bool:
                 return False
         elif name == "departure_at":
             if value is not None and not isinstance(value, str):
+                return False
+        elif name == "object_id":
+            if value is not None and (not isinstance(value, int) or isinstance(value, bool)
+                                      or value < 0):
+                return False
+        elif name == "follow":
+            if not isinstance(value, bool):
                 return False
         elif not isinstance(value, str):
             return False
@@ -274,6 +289,12 @@ def create_app(settings: WebSettings, bus: Bus, limiter: RateLimiter, widget_che
                     f"booked for {departure.astimezone(booking.TZ):%Y-%m-%d %H:%M}")
             log.info("Plug %s %s from %s by %s", plug_name(fields["plug"]), what, source,
                      client_address(request))
+        elif reply.ok and action == "link":
+            # Plug, object id and switch only: no registration, no booker.
+            object_id = fields["object_id"]
+            log.info("Plug %s link set: object %s, MyWeblog %s from %s by %s",
+                     plug_name(fields["plug"]), "none" if object_id is None else object_id,
+                     "on" if fields["follow"] else "off", source, client_address(request))
         return _reply_response(reply)
 
     async def widget(request: Request) -> Response:
@@ -338,6 +359,39 @@ def create_app(settings: WebSettings, bus: Bus, limiter: RateLimiter, widget_che
             return RedirectResponse("/login", status_code=303)
         return templates.TemplateResponse(request, "admin.html")
 
+    def myweblog_section() -> dict[str, Any]:
+        data = bus.myweblog()
+        online = bus.myweblog_online()
+        last_attempt = None if data is None else data.last_attempt_at
+        allowed = online and (last_attempt is None or clock.now()
+                              >= last_attempt + timedelta(seconds=FETCH_MIN_SECONDS))
+        objects = None if data is None or data.objects is None else [
+            {"id": o.id, "registration": o.registration,
+             "type_designator": o.type_designator, "active": o.active} for o in data.objects]
+        return {
+            "online": online,
+            "last_attempt_at": None if data is None else to_iso(data.last_attempt_at),
+            "fetched_at": None if data is None or data.fetched_at is None
+            else to_iso(data.fetched_at),
+            "next_at": None if data is None else to_iso(data.next_at),
+            "error": None if data is None else data.error,
+            "objects": objects,
+            "fetch_allowed": allowed,
+        }
+
+    def state_with_next_booking() -> Any:
+        status = bus.state()
+        state = _contract_json(status)
+        if state is None:
+            return None
+        data = bus.myweblog()
+        bookings = {b.id: b for b in (data.bookings or ())} if data is not None else {}
+        for plug, p in zip(state["plugs"], status.plugs, strict=True):
+            found = None if p.next_booking_id is None else bookings.get(p.next_booking_id)
+            plug["next_booking"] = (None if found is None else
+                                    {"booker": found.booker, "booking_type": found.booking_type})
+        return state
+
     async def admin_state(request: Request) -> Response:
         if not has_session(request):
             return no_session()
@@ -346,9 +400,19 @@ def create_app(settings: WebSettings, bus: Bus, limiter: RateLimiter, widget_che
             "stale": bus.is_stale(),
             "state_age_seconds": bus.state_age(),
             "public_url": settings.public_url,
-            "state": _contract_json(bus.state()),
+            "state": state_with_next_booking(),
             "config": _contract_json(bus.config()),
+            "myweblog": myweblog_section(),
         })
+
+    async def admin_fetch(request: Request) -> Response:
+        if not has_session(request):
+            return no_session()
+        if not origin_ok(request.headers):
+            return bad_origin()
+        if not bus.request_fetch():
+            return _reply_response(Reply.error_of("internal"))
+        return JSONResponse({"ok": True})
 
     async def admin_command(request: Request) -> Response:
         if not has_session(request):
@@ -397,6 +461,7 @@ def create_app(settings: WebSettings, bus: Bus, limiter: RateLimiter, widget_che
         Route("/admin", admin),
         Route("/admin/api/state", admin_state),
         Route("/admin/api/command", admin_command, methods=["POST"]),
+        Route("/admin/api/myweblog/fetch", admin_fetch, methods=["POST"]),
         Route("/healthz", healthz),
         Mount("/static", StaticFiles(directory=HERE / "static"), name="static"),
     ]
