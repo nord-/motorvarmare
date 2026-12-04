@@ -6,7 +6,8 @@ Imported with `from web.fakes import FakeBus, sample_state` (`tests` is on the p
 from datetime import UTC, datetime
 from typing import Any
 
-from motorvarmare.contracts import Config, PlugConfig, PlugStatus, Reply, State
+from motorvarmare.contracts import (Config, MyweblogData, PlugConfig, PlugStatus, Reply,
+                                    State)
 
 NOW = datetime(2026, 11, 29, 8, 41, tzinfo=UTC)
 
@@ -43,11 +44,16 @@ class FakeBus:
 
     def __init__(self, state: State | None = None, config: Config | None = None,
                  core_online: bool = True, stale: bool = False,
-                 reply: Reply | None = None):
+                 reply: Reply | None = None, myweblog: MyweblogData | None = None,
+                 myweblog_online: bool = True):
         self._state = state
         self._config = config
         self._core_online = core_online
         self._stale = stale
+        self._myweblog = myweblog
+        self._myweblog_online = myweblog_online
+        self.fetch_ok = True
+        self.fetches = 0
         self.reply = reply or Reply(ok=True)
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.started = False
@@ -67,6 +73,16 @@ class FakeBus:
 
     def core_online(self) -> bool:
         return self._core_online
+
+    def myweblog(self) -> MyweblogData | None:
+        return self._myweblog
+
+    def myweblog_online(self) -> bool:
+        return self._myweblog_online
+
+    def request_fetch(self) -> bool:
+        self.fetches += 1
+        return self.fetch_ok
 
     def is_stale(self) -> bool:
         return self._stale or self._state is None

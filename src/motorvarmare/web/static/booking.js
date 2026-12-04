@@ -85,6 +85,29 @@
       return p.weekday + " " + p.day + ", " + hhmm(dep);
     },
 
+    // The widget's booking line: the plug's next departure, whichever source it comes from.
+    nextDepartureLine: function (nowIso, plug) {
+      if (!plug.next_departure_at) return "No booking";
+      var word = plug.next_departure_source === "myweblog" ? "✈ Booked " : "✈ Departure ";
+      return word + api.departureLabel(nowIso, plug.next_departure_at);
+    },
+
+    // The admin departure cell text. bookingId set means the departure comes from MyWeblog;
+    // nextBooking ({booker, booking_type}) may be null or have null fields.
+    adminDepartureText: function (nowIso, nextAt, bookingId, nextBooking) {
+      if (!nextAt) return "–";
+      var label = api.departureLabel(nowIso, nextAt);
+      if (bookingId === null || bookingId === undefined) return label;
+      var text = "Booked " + label;
+      if (nextBooking && nextBooking.booker !== null && nextBooking.booker !== undefined) {
+        text += ", " + nextBooking.booker;
+      }
+      if (nextBooking && nextBooking.booking_type !== null && nextBooking.booking_type !== undefined) {
+        text += " (" + nextBooking.booking_type + ")";
+      }
+      return text;
+    },
+
     preview: function (nowIso, depIso) {
       var now = Date.parse(nowIso);
       var dep = Date.parse(depIso);

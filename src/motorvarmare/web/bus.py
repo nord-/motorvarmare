@@ -1,27 +1,36 @@
 """The web MQTT bus: latest `state`/`config`/`core/online` in memory and commands with replies."""
 
 import asyncio
+import json
 import logging
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any, Protocol
 
 from motorvarmare.clock import Clock
 from motorvarmare.contracts import (
+    SCHEMA_VERSION,
     TOPIC_COMMAND,
     TOPIC_CONFIG,
     TOPIC_CORE_ONLINE,
+    TOPIC_MYWEBLOG_DATA,
+    TOPIC_MYWEBLOG_FETCH,
+    TOPIC_MYWEBLOG_ONLINE,
     TOPIC_STATE,
     WEB_CLIENT_ID,
     Command,
     Config,
     ContractError,
+    MyweblogData,
     Reply,
     State,
     decode_config,
+    decode_myweblog_data,
     decode_reply,
     decode_state,
     encode,
+    to_iso,
 )
 from motorvarmare.mqtt import Message, MqttClient
 from motorvarmare.settings import WebSettings
@@ -42,6 +51,16 @@ class Bus(Protocol):
     def config(self) -> Config | None: ...
 
     def core_online(self) -> bool: ...
+
+    def myweblog(self) -> MyweblogData | None:
+        """The latest `data`, with the last non-null results kept across failed attempts."""
+        ...
+
+    def myweblog_online(self) -> bool: ...
+
+    def request_fetch(self) -> bool:
+        """Asks the myweblog service to fetch now. False if the publish failed."""
+        ...
 
     def is_stale(self) -> bool: ...
 
@@ -64,6 +83,8 @@ class WebBus:
         self._state: State | None = None
         self._config: Config | None = None
         self._core_online = False
+        self._myweblog: MyweblogData | None = None
+        self._myweblog_online = False
         self._fresh_at: float | None = None
         self._pending: dict[str, asyncio.Future[Reply]] = {}
 
@@ -71,7 +92,8 @@ class WebBus:
         s = self._settings
         self._client = self._mqtt_factory(s.mqtt_host, s.mqtt_port, s.mqtt_user, s.mqtt_password,
                                           WEB_CLIENT_ID, asyncio.get_running_loop(), will=None)
-        for pattern in (TOPIC_STATE, TOPIC_CONFIG, TOPIC_CORE_ONLINE, REPLY_PATTERN):
+        for pattern in (TOPIC_STATE, TOPIC_CONFIG, TOPIC_CORE_ONLINE, TOPIC_MYWEBLOG_DATA,
+                        TOPIC_MYWEBLOG_ONLINE, REPLY_PATTERN):
             self._client.subscribe(pattern, self.handle)
         self._client.start()
 
@@ -93,6 +115,19 @@ class WebBus:
     def core_online(self) -> bool:
         return self._core_online
 
+    def myweblog(self) -> MyweblogData | None:
+        return self._myweblog
+
+    def myweblog_online(self) -> bool:
+        return self._myweblog_online
+
+    def request_fetch(self) -> bool:
+        if self._client is None:
+            return False
+        payload = json.dumps({"v": SCHEMA_VERSION, "sent_at": to_iso(self._clock.now())},
+                             separators=(",", ":")).encode()
+        return bool(self._client.publish(TOPIC_MYWEBLOG_FETCH, payload))
+
     def state_age(self) -> float | None:
         if self._fresh_at is None:
             return None
@@ -112,10 +147,22 @@ class WebBus:
                 self._config = decode_config(msg.payload)
             elif msg.topic == TOPIC_CORE_ONLINE:
                 self._core_online = self._decode_online(msg.payload)
+            elif msg.topic == TOPIC_MYWEBLOG_DATA:
+                self._handle_myweblog_data(decode_myweblog_data(msg.payload))
+            elif msg.topic == TOPIC_MYWEBLOG_ONLINE:
+                self._myweblog_online = self._decode_online(msg.payload)
             elif msg.topic.startswith(REPLY_PREFIX):
                 self._handle_reply(msg)
         except ContractError as e:
             log.warning("Invalid message on %s ignored: %s", msg.topic, e)
+
+    def _handle_myweblog_data(self, data: MyweblogData) -> None:
+        previous = self._myweblog
+        if data.bookings is None and previous is not None and previous.bookings is not None:
+            # A failed attempt carries no results: keep the last good ones next to the new status.
+            data = replace(data, fetched_at=previous.fetched_at, objects=previous.objects,
+                           bookings=previous.bookings)
+        self._myweblog = data
 
     @staticmethod
     def _decode_online(payload: bytes) -> bool:
@@ -124,7 +171,7 @@ class WebBus:
             return True
         if text == b"false":
             return False
-        raise ContractError(f"Invalid core/online: {payload!r}")
+        raise ContractError(f"Invalid online flag: {payload!r}")
 
     def _handle_reply(self, msg: Message) -> None:
         command_id = msg.topic[len(REPLY_PREFIX):]

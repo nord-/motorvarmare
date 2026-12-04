@@ -235,9 +235,8 @@
   function bookingLine(plug, locked) {
     var line = el("div", "booking");
     var booked = !!plug.departure_at;
-    line.appendChild(el("span", "btext" + (booked ? "" : " none"), booked
-      ? "✈ Departure " + mvBooking.departureLabel(nowIso(), plug.departure_at)
-      : "No booking"));
+    var text = mvBooking.nextDepartureLine(nowIso(), plug);
+    line.appendChild(el("span", "btext" + (plug.next_departure_at ? "" : " none"), text));
     var btn = el("button", "cal " + (booked ? "set" : "unset"));
     btn.type = "button";
     btn.setAttribute("aria-label", "Booking for " + plug.name);
