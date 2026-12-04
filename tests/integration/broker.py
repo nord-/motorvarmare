@@ -21,7 +21,8 @@ ACL = REPO / "provision" / "files" / "mosquitto" / "acl"
 DEV_ENV = REPO / "dev" / "mosquitto.env"
 ACCOUNTS = {"shelly": "MQTT_SHELLY_PASSWORD",
             "core": "MQTT_CORE_PASSWORD",
-            "web": "MQTT_WEB_PASSWORD"}
+            "web": "MQTT_WEB_PASSWORD",
+            "myweblog": "MQTT_MYWEBLOG_PASSWORD"}
 
 
 def dev_passwords() -> dict[str, str]:

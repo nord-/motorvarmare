@@ -1,7 +1,8 @@
 import pytest
 
 from integration.broker import Broker, close_all
-from integration.processes import CoreProcess, Simulator, WebProcess
+from integration.processes import (
+    CoreProcess, MyweblogFake, MyweblogProcess, Simulator, WebProcess)
 
 
 @pytest.fixture(scope="session")
@@ -38,5 +39,21 @@ def sim(broker, tmp_path):
 def web_proc(broker, tmp_path):
     """`motorvarmare-web` on a free port. Request it after `core_proc`."""
     proc = WebProcess(broker, tmp_path).start()
+    yield proc
+    proc.stop()
+
+
+@pytest.fixture
+def myweblog_fake(tmp_path):
+    """A fake MyWeblog API that serves an empty data file until a test sets bookings."""
+    fake = MyweblogFake(tmp_path, tmp_path)
+    yield fake
+    fake.stop()
+
+
+@pytest.fixture
+def myweblog_proc(broker, tmp_path, myweblog_fake):
+    """`motorvarmare-myweblog` against the fake. Request it after `core_proc`."""
+    proc = MyweblogProcess(broker, myweblog_fake.url, tmp_path).start()
     yield proc
     proc.stop()
