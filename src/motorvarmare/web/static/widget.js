@@ -99,6 +99,7 @@
   }
 
   function closeConfirm() {
+    if (state.selected !== null) delete state.errors[state.selected];
     state.selected = null;
     state.draft = "";
   }
@@ -186,6 +187,10 @@
       state.draft = input.value;
       submit(plug, turningOn);
     });
+    if (state.pending[plug.id]) {
+      ok.disabled = true;
+      cancel.disabled = true;
+    }
     return form;
   }
 
@@ -348,14 +353,14 @@
     send(plug, "book", { departure_at: departure });
   }
 
-  // The on/off box closes at once and the power button shows the pending state. The booking
-  // box stays open until the reply, so a rejected booking does not make it vanish and reappear.
+  // The box stays open until the reply, so a rejected request does not make it vanish and
+  // reappear; the power button shows the pending state meanwhile.
   function send(plug, action, extra) {
     var id = plug.id;
     if (state.pending[id]) return;
     var body = Object.assign({ password: state.draft }, extra);
     var booking = action === "book";
-    if (!booking) closeConfirm();
+    var mode = booking ? "book" : "power";
     delete state.errors[id];
     state.pending[id] = true;
     render();
@@ -376,19 +381,13 @@
       .then(function (result) {
         guard.done();
         var status = result.status;
-        var boxOpen = booking && state.selected === id && state.mode === "book";
+        var boxOpen = state.selected === id && state.mode === mode;
         if (status === 200) {
           if (boxOpen) closeConfirm();
           return;
         }
         state.errors[id] = result.message || ERROR_TEXT[status] || GENERIC_ERROR;
-        if (boxOpen) {
-          state.draft = "";
-        } else if (!booking && state.selected === null && (status === 401 || status === 429)) {
-          // Reopen the failed power confirmation, but never over a box the user opened since.
-          state.selected = id;
-          state.mode = "power";
-        }
+        if (boxOpen) state.draft = "";
       })
       .then(fetchStatus)
       .then(function () {
