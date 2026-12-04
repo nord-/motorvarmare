@@ -9,7 +9,7 @@ cp "$src/motorvarmare.conf" /etc/mosquitto/conf.d/
 
 passwd=/etc/mosquitto/passwd
 : > "$passwd"
-declare -A users=([shelly]=MQTT_SHELLY_PASSWORD [core]=MQTT_CORE_PASSWORD [web]=MQTT_WEB_PASSWORD)
+declare -A users=([shelly]=MQTT_SHELLY_PASSWORD [core]=MQTT_CORE_PASSWORD [web]=MQTT_WEB_PASSWORD [myweblog]=MQTT_MYWEBLOG_PASSWORD)
 for user in "${!users[@]}"; do
     pw=$(grep "^${users[$user]}=" /app/dev/mosquitto.env | cut -d= -f2-)
     echo "$user:$pw" >> "$passwd"

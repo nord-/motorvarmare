@@ -1,0 +1,22 @@
+[Unit]
+Description=Engine heater control: myweblog (MyWeblog bookings to MQTT)
+After=mosquitto.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=motorvarmare-myweblog
+Environment=PYTHONPATH=/opt/motorvarmare/src
+EnvironmentFile=/etc/motorvarmare/myweblog.env
+LoadCredentialEncrypted=mqtt-password:/etc/credstore.encrypted/motorvarmare-myweblog.mqtt-password
+LoadCredentialEncrypted=api-key:/etc/credstore.encrypted/motorvarmare-myweblog.api-key
+ExecStart=/usr/bin/python3 -m motorvarmare.myweblog
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+MemoryMax=100M
+
+[Install]
+WantedBy=multi-user.target

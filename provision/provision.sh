@@ -13,17 +13,18 @@ source "$REPO_DIR/provision/lib/ssh.sh"
 
 declare -gA ENV=()
 NEEDS_REBOOT=0
-# RESTART[core|web]=1: the service must be restarted (changed unit file, env file, credential or code).
+# RESTART[core|web|myweblog]=1: the service must be restarted (changed unit file, env file, credential or code).
 declare -gA RESTART=()
 
 APP_DIR=/opt/motorvarmare
-APP_SERVICES=(core web)
+APP_SERVICES=(core web myweblog)
 APP_PROXY=http://127.0.0.1:8080
 CONFIG_DIR=/etc/motorvarmare
 CREDSTORE_DIR=/etc/credstore.encrypted
 TAILSCALE_PY="$REPO_DIR/provision/lib/tailscale.py"
 PROVISION_ENV_KEYS=(MQTT_SHELLY_PASSWORD MQTT_CORE_PASSWORD MQTT_WEB_PASSWORD
-  WIDGET_PASSWORD_HASH ADMIN_PASSWORD_HASH WEB_SESSION_SECRET)
+  WIDGET_PASSWORD_HASH ADMIN_PASSWORD_HASH WEB_SESSION_SECRET
+  MYWEBLOG_CLIENT_ID MYWEBLOG_API_KEY MQTT_MYWEBLOG_PASSWORD)
 
 # install_logged SRC DEST MODE OWNER:GROUP: like install_if_changed, but logs when the file was written.
 install_logged() {
@@ -102,7 +103,8 @@ MQTT_PASSWD=/etc/mosquitto/passwd
 
 # Mosquitto accounts and the key in provision.env that holds the account's password. Both the fingerprint
 # and the password file are built from the list, so a new account always triggers a rebuild.
-MQTT_ACCOUNTS=(shelly:MQTT_SHELLY_PASSWORD core:MQTT_CORE_PASSWORD web:MQTT_WEB_PASSWORD)
+MQTT_ACCOUNTS=(shelly:MQTT_SHELLY_PASSWORD core:MQTT_CORE_PASSWORD web:MQTT_WEB_PASSWORD
+  myweblog:MQTT_MYWEBLOG_PASSWORD)
 
 # mqtt_passwd_content: the password file's plain-text lines (account:password), one per account.
 mqtt_passwd_content() {
@@ -197,8 +199,9 @@ public_host() {
   tailscale_py dns-name <<< "$status"
 }
 
-# core_env, web_env URL: the contents of the services' env files. No secrets; those are credentials.
+# core_env, web_env URL, myweblog_env: the contents of the services' env files. No secrets; those are credentials.
 core_env() { printf 'MQTT_HOST=127.0.0.1\nMQTT_USER=core\n'; }
+myweblog_env() { printf 'MQTT_HOST=127.0.0.1\nMQTT_USER=myweblog\nMYWEBLOG_CLIENT_ID=%s\n' "${ENV[MYWEBLOG_CLIENT_ID]}"; }
 web_env() { printf 'MQTT_HOST=127.0.0.1\nMQTT_USER=web\nWEB_PUBLIC_URL=%s\n' "$1"; }
 
 # write_app_env SERVICE: writes $CONFIG_DIR/SERVICE.env from stdin; a change triggers a restart.
@@ -237,6 +240,8 @@ APP_CREDENTIALS=(
   web:widget-password-hash:WIDGET_PASSWORD_HASH
   web:admin-password-hash:ADMIN_PASSWORD_HASH
   web:session-secret:WEB_SESSION_SECRET
+  myweblog:mqtt-password:MQTT_MYWEBLOG_PASSWORD
+  myweblog:api-key:MYWEBLOG_API_KEY
 )
 
 # app_credentials: encrypts all credentials; a changed credential triggers a restart of the service.
@@ -269,6 +274,7 @@ step_app_base() {
   install -d -m 755 "$CONFIG_DIR"
   write_app_env core < <(core_env)
   write_app_env web < <(web_env "https://$host")
+  write_app_env myweblog < <(myweblog_env)
 
   install -d -m 700 -o root -g root "$CREDSTORE_DIR"
   if [[ ! -f /var/lib/systemd/credential.secret ]]; then
@@ -559,8 +565,8 @@ step_summary() {
   check "systemd-time-wait-sync enabled"     "sudo systemctl enable systemd-time-wait-sync.service" -- systemctl is-enabled systemd-time-wait-sync
   check "Automatic updates configured"     "check /etc/apt/apt.conf.d/52motorvarmare-upgrades" -- _apt_periodic_ok
   check "apt timers active"     "sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer" -- systemctl is-active apt-daily.timer apt-daily-upgrade.timer
-  check "Services motorvarmare-core and motorvarmare-web active" \
-    "journalctl -u motorvarmare-core -u motorvarmare-web -n 50" -- _app_services_active
+  check "Services motorvarmare-core, -web and -myweblog active" \
+    "journalctl -u motorvarmare-core -u motorvarmare-web -u motorvarmare-myweblog -n 50" -- _app_services_active
   check "web responds on /healthz" \
     "journalctl -u motorvarmare-web -n 50" -- curl -fsS "$APP_PROXY/healthz"
   check "motorvarmare/core/online is true" \

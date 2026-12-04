@@ -53,3 +53,21 @@ services:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/healthz"]
       interval: 2s
       start_period: 1s
+
+  myweblog-fake:
+    <<: *app
+    command: ["python3", "tools/myweblog_fake.py", "--port", "8082", "--data", "dev/myweblog-fake.json"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8082/healthz"]
+      interval: 2s
+      start_period: 1s
+
+  myweblog:
+    <<: *app
+    command: ["python3", "-m", "motorvarmare.myweblog"]
+    env_file: dev/myweblog.env
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      myweblog-fake:
+        condition: service_healthy

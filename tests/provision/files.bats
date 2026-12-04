@@ -54,10 +54,10 @@ setup() {
   [ "$status" -eq 1 ]
 }
 
-@test "provision.env.example contains exactly the six keys, without values" {
+@test "provision.env.example contains exactly the nine keys, without values" {
   f="$ROOT/provision/provision.env.example"
   run bash -c "grep -E '^[A-Z_]+=' '$f' | cut -d= -f1 | sort | tr '\n' ' '"
-  [ "$output" = "ADMIN_PASSWORD_HASH MQTT_CORE_PASSWORD MQTT_SHELLY_PASSWORD MQTT_WEB_PASSWORD WEB_SESSION_SECRET WIDGET_PASSWORD_HASH " ]
+  [ "$output" = "ADMIN_PASSWORD_HASH MQTT_CORE_PASSWORD MQTT_MYWEBLOG_PASSWORD MQTT_SHELLY_PASSWORD MQTT_WEB_PASSWORD MYWEBLOG_API_KEY MYWEBLOG_CLIENT_ID WEB_SESSION_SECRET WIDGET_PASSWORD_HASH " ]
   run grep -E '^[A-Z_]+=.' "$f"
   [ "$status" -eq 1 ]
 }
@@ -68,8 +68,10 @@ setup() {
 
 systemd_unit() { printf '%s/deploy/systemd/motorvarmare-%s.service' "$ROOT" "$1"; }
 
-@test "systemd: common lines in both units" {
-  for svc in core web; do
+declare -gA MEMORY_MAX=([core]=150M [web]=150M [myweblog]=100M)
+
+@test "systemd: common lines in all three units" {
+  for svc in core web myweblog; do
     f=$(systemd_unit "$svc")
     grep -qx "ExecStart=/usr/bin/python3 -m motorvarmare.$svc" "$f"
     grep -qx 'Environment=PYTHONPATH=/opt/motorvarmare/src' "$f"
@@ -83,7 +85,7 @@ systemd_unit() { printf '%s/deploy/systemd/motorvarmare-%s.service' "$ROOT" "$1"
     grep -qx 'ProtectHome=yes' "$f"
     grep -qx 'PrivateTmp=yes' "$f"
     grep -qx 'NoNewPrivileges=yes' "$f"
-    grep -qx 'MemoryMax=150M' "$f"
+    grep -qx "MemoryMax=${MEMORY_MAX[$svc]}" "$f"
     grep -qx 'WantedBy=multi-user.target' "$f"
     not_grep -q 'time-sync.target' "$f"
   done
@@ -105,6 +107,16 @@ systemd_unit() { printf '%s/deploy/systemd/motorvarmare-%s.service' "$ROOT" "$1"
   [ "$output" = 4 ]
   for name in mqtt-password widget-password-hash admin-password-hash session-secret; do
     grep -qx "LoadCredentialEncrypted=$name:/etc/credstore.encrypted/motorvarmare-web.$name" "$f"
+  done
+}
+
+@test "systemd: myweblog has its two credentials and no StateDirectory" {
+  f=$(systemd_unit myweblog)
+  not_grep -q '^StateDirectory' "$f"
+  run grep -c '^LoadCredentialEncrypted=' "$f"
+  [ "$output" = 2 ]
+  for name in mqtt-password api-key; do
+    grep -qx "LoadCredentialEncrypted=$name:/etc/credstore.encrypted/motorvarmare-myweblog.$name" "$f"
   done
 }
 
