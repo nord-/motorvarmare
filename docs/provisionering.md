@@ -27,6 +27,8 @@ Prerequisite: the card is flashed with Raspberry Pi Imager (Raspberry Pi OS Lite
    - `MQTT_SHELLY_PASSWORD`, `MQTT_CORE_PASSWORD`, `MQTT_WEB_PASSWORD`: MQTT passwords for the plugs and the `core` and `web` services. Generated with `openssl rand -hex 24`. They must exist in plain text, because Mosquitto's password file is built from them.
    - `WIDGET_PASSWORD_HASH`, `ADMIN_PASSWORD_HASH`: argon2 hashes of the widget password (shared with the members) and the admin password. See the next paragraph.
    - `WEB_SESSION_SECRET`: key for the session cookies, `openssl rand -hex 24`.
+   - `MQTT_MYWEBLOG_PASSWORD`: MQTT password for the `myweblog` service, generated with `openssl rand -hex 24`. It must exist in plain text too, because Mosquitto's password file is built from it.
+   - `MYWEBLOG_CLIENT_ID`, `MYWEBLOG_API_KEY`: the club's MyWeblog client id and API key.
 
    `MQTT_APP_PASSWORD` from the earlier provisioning is dropped. The script removes the old user `motorvarmare` and `/etc/motorvarmare/motorvarmare.env`.
 
@@ -60,7 +62,7 @@ git pull
 sudo provision/provision.sh
 ```
 
-The script restarts `motorvarmare-core` and `motorvarmare-web` when the code, a unit file or an env file has changed (a code change is detected by comparing `git rev-parse HEAD` against `/var/lib/motorvarmare-provision/app.rev`). The summary shows whether the services are running and whether Funnel is active.
+The script restarts `motorvarmare-core`, `motorvarmare-web` and `motorvarmare-myweblog` when the code, a unit file or an env file has changed (a code change is detected by comparing `git rev-parse HEAD` against `/var/lib/motorvarmare-provision/app.rev`). The summary shows whether the services are running and whether Funnel is active.
 
 The script must be run from the clone in `/opt/motorvarmare`; it refuses to run from anywhere else, because the units hard-code `PYTHONPATH=/opt/motorvarmare/src`.
 
@@ -68,22 +70,32 @@ The script is idempotent: a second run must not install or change any files or r
 
 After the run:
 
-1. Check that both services started cleanly: `journalctl -u motorvarmare-core -u motorvarmare-web -n 50`. There should be no warnings or errors, and `core` should log `has contact` for each adopted plug.
+1. Check that all three services started cleanly: `journalctl -u motorvarmare-core -u motorvarmare-web -u motorvarmare-myweblog -n 50`. There should be no warnings or errors, and `core` should log `has contact` for each adopted plug.
 2. Switch a plug on and off from admin and from the widget. The web log shows `Plug <name> switched <on|off> from <widget|admin> by <address>`.
 
 `core` configures a plug only on adopt and rename, so a deploy never changes the configuration of plugs that are already adopted. To apply a changed desired configuration to an adopted plug, rename it in admin to a temporary name and back (admin does not send a rename to the same name) and look for `configuration changed: …` in the `core` log. A warning `no reply to Shelly.GetConfig, configuration check will be retried` means the check is still pending; `core` retries every 30 s while the plug is reachable.
 
 **Slice 2 deploy step:** after deploying slice 2, rename each adopted plug in admin to a temporary name and back, as above. Then check on the Pi that `Switch.GetConfig` shows `initial_state: restore_last` and `Sys.GetConfig` shows `location.tz: Europe/Stockholm`. `core` refuses to start if `PLUG_AUTO_OFF_SECONDS` is below 21600 (one 6 h window); the default 28800 is fine.
 
+**Slice 3 deploy step:** in this order:
+
+1. Add `MYWEBLOG_CLIENT_ID`, `MYWEBLOG_API_KEY` and `MQTT_MYWEBLOG_PASSWORD` (`openssl rand -hex 24`) to `/opt/motorvarmare/provision/provision.env` **before** pulling the new code. `provision.sh` refuses to run without them.
+2. `git pull`, then `sudo /opt/motorvarmare/provision/provision.sh`.
+3. In admin, check that the MyWeblog system row shows a successful fetch.
+4. In admin, link each plug to its aircraft.
+5. Check each plug's firmware and that `Sys.GetConfig` shows `location.tz: Europe/Stockholm`. SE-KMD's plug rejected that value on 2026-12-03 ("Unknown timezone"), probably because of older firmware. The jobs are written in Swedish local time, so a plug in another time zone heats at the wrong hour; update its firmware and rename the plug in admin to a temporary name and back to apply the setting again.
+
+Development smoke test for slice 3: `docker compose up -d mosquitto sim myweblog-fake myweblog core web`. Bookings are changed by editing `dev/myweblog-fake.json`; the fake MyWeblog reads that file on every request.
+
 `master` history is linear (PRs are rebase-merged), so `git pull` fast-forwards. If the clone has diverged because a branch was force-pushed, `git fetch origin && git reset --hard origin/master` is correct, since nothing on the Pi is committed.
 
 ## Secrets and configuration on the Pi
 
-- **Encrypted secrets** (systemd credentials) are in `/etc/credstore.encrypted/` (root, 700, files mode 600), one file per secret: `motorvarmare-core.mqtt-password`, `motorvarmare-web.mqtt-password`, `motorvarmare-web.widget-password-hash`, `motorvarmare-web.admin-password-hash` and `motorvarmare-web.session-secret`. The services get them as files in `$CREDENTIALS_DIRECTORY`; they are not visible in the process environment.
+- **Encrypted secrets** (systemd credentials) are in `/etc/credstore.encrypted/` (root, 700, files mode 600), one file per secret: `motorvarmare-core.mqtt-password`, `motorvarmare-web.mqtt-password`, `motorvarmare-web.widget-password-hash`, `motorvarmare-web.admin-password-hash`, `motorvarmare-web.session-secret`, `motorvarmare-myweblog.mqtt-password` and `motorvarmare-myweblog.api-key`. The services get them as files in `$CREDENTIALS_DIRECTORY`; they are not visible in the process environment.
 - The encryption uses the host key (`systemd-creds setup`). The Pi 4 has no TPM, so this does not protect against someone who has the whole SD card. A copy of `/etc` without the host key cannot be decrypted.
 - Provisioning re-encrypts a secret only when the file is missing or the value in `provision.env` has changed (a sha256 per value is stored in `/var/lib/motorvarmare-provision/`), and then restarts the service. Change a password by editing `provision.env` and running the script.
 - If `ADMIN_PASSWORD_HASH` is changed, all admin sessions become invalid.
-- **Non-secret configuration:** `/etc/motorvarmare/core.env` and `/etc/motorvarmare/web.env` (including `MQTT_HOST` and `WEB_PUBLIC_URL`). The plug configuration (`config.json`) is in `/var/lib/motorvarmare/` and is written by `core`. Thresholds in `config.json` are changed over SSH: stop `core`, edit the file with `sudo` (the directory is owned by `motorvarmare-core`, mode 0700) and start `core`, otherwise `core` may overwrite the change.
+- **Non-secret configuration:** `/etc/motorvarmare/core.env` and `/etc/motorvarmare/web.env` (including `MQTT_HOST` and `WEB_PUBLIC_URL`), and `/etc/motorvarmare/myweblog.env` (`MQTT_HOST`, `MQTT_USER` and `MYWEBLOG_CLIENT_ID`). The plug configuration (`config.json`) is in `/var/lib/motorvarmare/` and is written by `core`. Thresholds in `config.json` are changed over SSH: stop `core`, edit the file with `sudo` (the directory is owned by `motorvarmare-core`, mode 0700) and start `core`, otherwise `core` may overwrite the change.
 
 ## The Shelly plugs
 
