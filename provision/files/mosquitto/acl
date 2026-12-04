@@ -7,6 +7,14 @@ topic read motorvarmare/config
 topic read motorvarmare/core/online
 topic read motorvarmare/reply/#
 topic write motorvarmare/command
+topic read motorvarmare/myweblog/data
+topic read motorvarmare/myweblog/online
+topic write motorvarmare/myweblog/fetch
+
+user myweblog
+topic write motorvarmare/myweblog/data
+topic write motorvarmare/myweblog/online
+topic read motorvarmare/myweblog/fetch
 
 user shelly
 topic deny motorvarmare/#

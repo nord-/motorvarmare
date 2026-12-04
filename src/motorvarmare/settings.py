@@ -136,3 +136,29 @@ class WebSettings:
             frame_ancestors=env.get("WEB_FRAME_ANCESTORS") or DEFAULT_FRAME_ANCESTORS,
             state_stale_seconds=_optional(env, "STATE_STALE_SECONDS", 90, _seconds),
         )
+
+
+DEFAULT_MYWEBLOG_BASE_URL = "https://api.myweblog.se/main/v5"
+
+
+@dataclass(frozen=True)
+class MyweblogSettings:
+    mqtt_host: str
+    mqtt_port: int
+    mqtt_user: str
+    mqtt_password: str
+    client_id: str
+    api_key: str
+    base_url: str
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> "MyweblogSettings":
+        return cls(
+            mqtt_host=_required(env, "MQTT_HOST"),
+            mqtt_port=_optional(env, "MQTT_PORT", 1883, _port),
+            mqtt_user=_required(env, "MQTT_USER"),
+            mqtt_password=read_credential(env, "mqtt-password"),
+            client_id=_required(env, "MYWEBLOG_CLIENT_ID"),
+            api_key=read_credential(env, "api-key"),
+            base_url=env.get("MYWEBLOG_BASE_URL") or DEFAULT_MYWEBLOG_BASE_URL,
+        )

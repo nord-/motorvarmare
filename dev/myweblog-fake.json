@@ -1,0 +1,8 @@
+{
+  "objects": [
+    {"id": 1, "registration": "SE-XAA", "type_designator": "C172", "active": true},
+    {"id": 2, "registration": "SE-XBB", "type_designator": "PA28", "active": false}
+  ],
+  "bookings": [],
+  "fail": null
+}

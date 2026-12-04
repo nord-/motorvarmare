@@ -8,7 +8,8 @@ not_grep() { ! grep "$@"; }
 # Obviously fake test values.
 FAKE_ENV='ENV[MQTT_SHELLY_PASSWORD]=fake-shelly; ENV[MQTT_CORE_PASSWORD]=fake-core
   ENV[MQTT_WEB_PASSWORD]=fake-web; ENV[WIDGET_PASSWORD_HASH]=fake-widget-hash
-  ENV[ADMIN_PASSWORD_HASH]=fake-admin-hash; ENV[WEB_SESSION_SECRET]=fake-session-key'
+  ENV[ADMIN_PASSWORD_HASH]=fake-admin-hash; ENV[WEB_SESSION_SECRET]=fake-session-key
+  ENV[MQTT_MYWEBLOG_PASSWORD]=fake-myweblog; ENV[MYWEBLOG_API_KEY]=fake-api-key; ENV[MYWEBLOG_CLIENT_ID]=1'
 
 # stub_creds: a systemd-creds first in PATH that logs its arguments and writes stdin to the target file.
 stub_creds() {
@@ -47,11 +48,11 @@ cred() {
   [[ "$output" == *root* ]]
 }
 
-@test "the precheck requires the six keys and not MQTT_APP_PASSWORD" {
+@test "the precheck requires the nine keys and not MQTT_APP_PASSWORD" {
   export ENV_ALLOWED_OWNERS
   ENV_ALLOWED_OWNERS="$(id -un)"
   f="$BATS_TEST_TMPDIR/provision.env"
-  keys="MQTT_SHELLY_PASSWORD MQTT_CORE_PASSWORD MQTT_WEB_PASSWORD WIDGET_PASSWORD_HASH ADMIN_PASSWORD_HASH WEB_SESSION_SECRET"
+  keys="MQTT_SHELLY_PASSWORD MQTT_CORE_PASSWORD MQTT_WEB_PASSWORD WIDGET_PASSWORD_HASH ADMIN_PASSWORD_HASH WEB_SESSION_SECRET MYWEBLOG_CLIENT_ID MYWEBLOG_API_KEY MQTT_MYWEBLOG_PASSWORD"
   for k in $keys; do
     printf '%s=fake\n' $keys | grep -v "^$k=" > "$f"
     chmod 600 "$f"
@@ -64,23 +65,24 @@ cred() {
   [ "$status" -eq 0 ]
 }
 
-@test "mqtt_passwd_fingerprint covers shelly, core and web" {
-  expected=$(printf 'shelly:s1\ncore:c1\nweb:w1\n' | sha256sum | cut -d' ' -f1)
+@test "mqtt_passwd_fingerprint covers shelly, core, web and myweblog" {
+  expected=$(printf 'shelly:s1\ncore:c1\nweb:w1\nmyweblog:m1\n' | sha256sum | cut -d' ' -f1)
   fp() {
     bash -c 'source "$1"; ENV[MQTT_SHELLY_PASSWORD]=$2; ENV[MQTT_CORE_PASSWORD]=$3; ENV[MQTT_WEB_PASSWORD]=$4
-      mqtt_passwd_fingerprint' _ "$PROVISION" "$@"
+      ENV[MQTT_MYWEBLOG_PASSWORD]=$5; mqtt_passwd_fingerprint' _ "$PROVISION" "$@"
   }
-  [ "$(fp s1 c1 w1)" = "$expected" ]
-  [ "$(fp s1 c1 w2)" != "$expected" ]
-  [ "$(fp s1 c2 w1)" != "$expected" ]
-  [ "$(fp s2 c1 w1)" != "$expected" ]
+  [ "$(fp s1 c1 w1 m1)" = "$expected" ]
+  [ "$(fp s1 c1 w2 m1)" != "$expected" ]
+  [ "$(fp s1 c2 w1 m1)" != "$expected" ]
+  [ "$(fp s2 c1 w1 m1)" != "$expected" ]
+  [ "$(fp s1 c1 w1 m2)" != "$expected" ]
 }
 
 @test "the password file is built with the same accounts as the fingerprint" {
   run bash -c 'source "$1"; ENV[MQTT_SHELLY_PASSWORD]=s1; ENV[MQTT_CORE_PASSWORD]=c1; ENV[MQTT_WEB_PASSWORD]=w1
-    mqtt_passwd_content' _ "$PROVISION"
+    ENV[MQTT_MYWEBLOG_PASSWORD]=m1; mqtt_passwd_content' _ "$PROVISION"
   [ "$status" -eq 0 ]
-  [ "$output" = "$(printf 'shelly:s1\ncore:c1\nweb:w1')" ]
+  [ "$output" = "$(printf 'shelly:s1\ncore:c1\nweb:w1\nmyweblog:m1')" ]
 }
 
 @test "step_mosquitto installs the ACL with 600 mosquitto:mosquitto and reloads" {
@@ -157,20 +159,29 @@ cred() {
   [ ! -f "$STATE/cred-core.mqtt-password.sha256" ]
 }
 
-@test "app_credentials encrypts the five credentials and marks the services for restart" {
+@test "app_credentials encrypts the seven credentials and marks the services for restart" {
   log="$BATS_TEST_TMPDIR/log"
   run bash -c 'source "$1"; LOG=$2; '"$FAKE_ENV"'
     install_credential() { echo "$1 $2 $3" >> "$LOG"; return 0; }
-    app_credentials 2> /dev/null; echo "core=${RESTART[core]:-0} web=${RESTART[web]:-0}"' _ "$PROVISION" "$log"
+    app_credentials 2> /dev/null; echo "core=${RESTART[core]:-0} web=${RESTART[web]:-0} myweblog=${RESTART[myweblog]:-0}"' _ "$PROVISION" "$log"
   [ "$status" -eq 0 ]
-  [ "$output" = "core=1 web=1" ]
+  [ "$output" = "core=1 web=1 myweblog=1" ]
   [ "$(cat "$log")" = "$(printf '%s\n' 'core mqtt-password fake-core' 'web mqtt-password fake-web' \
     'web widget-password-hash fake-widget-hash' 'web admin-password-hash fake-admin-hash' \
-    'web session-secret fake-session-key')" ]
+    'web session-secret fake-session-key' 'myweblog mqtt-password fake-myweblog'     'myweblog api-key fake-api-key')" ]
   run bash -c 'source "$1"; '"$FAKE_ENV"'
     install_credential() { return 1; }
-    app_credentials 2> /dev/null; echo "core=${RESTART[core]:-0} web=${RESTART[web]:-0}"' _ "$PROVISION"
-  [ "$output" = "core=0 web=0" ]
+    app_credentials 2> /dev/null; echo "core=${RESTART[core]:-0} web=${RESTART[web]:-0} myweblog=${RESTART[myweblog]:-0}"' _ "$PROVISION"
+  [ "$output" = "core=0 web=0 myweblog=0" ]
+}
+
+@test "myweblog_env prints the broker, the account and the client id" {
+  run bash -c 'source "$1"; '"$FAKE_ENV"'; myweblog_env' _ "$PROVISION"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$(printf 'MQTT_HOST=127.0.0.1
+MQTT_USER=myweblog
+MYWEBLOG_CLIENT_ID=1')" ]
+  [[ "$output" != *fake-api-key* && "$output" != *fake-myweblog* ]]
 }
 
 @test "core.env and web.env contain no secrets" {
@@ -212,7 +223,7 @@ services() {
   run services 1 aaa111
   [ "$status" -eq 0 ]
   grep -qx "git -c safe.directory=/opt/motorvarmare -C $(cd "$BATS_TEST_DIRNAME/../.." && pwd) rev-parse HEAD" "$BATS_TEST_TMPDIR/log"
-  grep -qx "systemctl enable --now motorvarmare-core.service motorvarmare-web.service" "$BATS_TEST_TMPDIR/log"
+  grep -qx "systemctl enable --now motorvarmare-core.service motorvarmare-web.service motorvarmare-myweblog.service" "$BATS_TEST_TMPDIR/log"
   grep -qx "systemctl restart motorvarmare-core.service" "$BATS_TEST_TMPDIR/log"
   grep -qx "systemctl restart motorvarmare-web.service" "$BATS_TEST_TMPDIR/log"
   [ "$(cat "$BATS_TEST_TMPDIR/app.rev")" = aaa111 ]
@@ -232,7 +243,7 @@ services() {
   : > "$BATS_TEST_TMPDIR/log"
   run services 0 bbb222
   [ "$status" -eq 0 ]
-  grep -qx "systemctl enable --now motorvarmare-core.service motorvarmare-web.service" "$BATS_TEST_TMPDIR/log"
+  grep -qx "systemctl enable --now motorvarmare-core.service motorvarmare-web.service motorvarmare-myweblog.service" "$BATS_TEST_TMPDIR/log"
   not_grep -q "restart" "$BATS_TEST_TMPDIR/log"
   [ "$(cat "$BATS_TEST_TMPDIR/app.rev")" = bbb222 ]
 }

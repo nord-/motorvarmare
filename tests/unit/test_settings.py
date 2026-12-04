@@ -1,6 +1,7 @@
 import pytest
 
-from motorvarmare.settings import CoreSettings, SettingsError, WebSettings, read_credential
+from motorvarmare.settings import (CoreSettings, MyweblogSettings, SettingsError, WebSettings,
+                                    read_credential)
 
 
 def creds(tmp_path, **files):
@@ -127,3 +128,28 @@ def test_plug_silence_seconds_rejects_non_finite(tmp_path, bad):
            "PLUG_SILENCE_SECONDS": bad}
     with pytest.raises(SettingsError, match="PLUG_SILENCE_SECONDS"):
         CoreSettings.from_env(env)
+
+
+def myweblog_env(tmp_path, **extra):
+    d = creds(tmp_path, mqtt_password="pw\n", api_key="key\n")
+    env = {"MQTT_HOST": "localhost", "MQTT_USER": "myweblog",
+           "MYWEBLOG_CLIENT_ID": "client-1", "CREDENTIALS_DIRECTORY": d}
+    env.update(extra)
+    return env
+
+
+def test_myweblog_settings_from_env(tmp_path):
+    s = MyweblogSettings.from_env(myweblog_env(tmp_path))
+    assert (s.mqtt_host, s.mqtt_port, s.mqtt_user, s.mqtt_password) == (
+        "localhost", 1883, "myweblog", "pw")
+    assert (s.client_id, s.api_key) == ("client-1", "key")
+    assert s.base_url == "https://api.myweblog.se/main/v5"
+    s = MyweblogSettings.from_env(myweblog_env(tmp_path, MYWEBLOG_BASE_URL="http://fake:8090"))
+    assert s.base_url == "http://fake:8090"
+
+
+def test_myweblog_settings_missing_client_id(tmp_path):
+    env = myweblog_env(tmp_path)
+    del env["MYWEBLOG_CLIENT_ID"]
+    with pytest.raises(SettingsError, match="MYWEBLOG_CLIENT_ID"):
+        MyweblogSettings.from_env(env)
