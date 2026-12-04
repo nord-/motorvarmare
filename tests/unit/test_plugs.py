@@ -1,6 +1,7 @@
 from datetime import timedelta
 
 from helpers import FakeClock
+from motorvarmare.booking import Departure
 from motorvarmare.contracts import LowPower, PlugConfig
 from motorvarmare.core.plugs import Contact, Plug
 from motorvarmare.core.shelly import DeviceInfo, DeviceStatus, SwitchConfig, SwitchStatus
@@ -385,11 +386,24 @@ def test_forget_output_makes_output_unknown_until_next_status():
     assert plug.output is False
 
 
-def test_start_confirmed_not_cleared_by_loss_of_contact():
-    _, _, plug = make()
+def test_confirmations_survive_loss_of_contact():
+    clock, _, plug = make()
     plug.on_online(True)
-    assert plug.start_confirmed is False
-    plug.start_confirmed = True
+    assert plug.confirmed == set()
+    plug.confirmed.add(clock.now())
     plug.on_online(False)
     plug.snapshot(LP)
-    assert plug.start_confirmed is True
+    assert plug.confirmed == {clock.now()}
+
+
+def test_snapshot_carries_next_departure():
+    clock, _, plug = make()
+    plug.on_online(True)
+    at = clock.now() + timedelta(hours=8)
+    s = plug.snapshot(LP, Departure(at, 5))
+    assert (s.next_departure_at, s.next_booking_id) == (at, 5)
+    plug.on_online(False)
+    s = plug.snapshot(LP, Departure(at, None))
+    assert (s.next_departure_at, s.next_booking_id) == (at, None)
+    s = plug.snapshot(LP, None)
+    assert (s.next_departure_at, s.next_booking_id) == (None, None)

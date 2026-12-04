@@ -26,12 +26,14 @@ class Message:
 
 
 Handler = Callable[[Message], None]
+Will = tuple[str, bytes, bool]
+MqttFactory = Callable[[str, Will | None, Callable[[], None]], "MqttClient"]
 
 
 class MqttClient:
     def __init__(self, host: str, port: int, user: str, password: str, client_id: str,
                  loop: asyncio.AbstractEventLoop,
-                 will: tuple[str, bytes, bool] | None = None):
+                 will: Will | None = None):
         self._host = host
         self._port = port
         self._loop = loop

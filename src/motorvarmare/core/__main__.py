@@ -10,8 +10,8 @@ from collections.abc import Callable
 
 from motorvarmare.clock import SystemClock
 from motorvarmare.core.config_store import ConfigError
-from motorvarmare.core.service import CoreService, Will
-from motorvarmare.mqtt import MqttClient
+from motorvarmare.core.service import CoreService
+from motorvarmare.mqtt import MqttClient, Will
 from motorvarmare.settings import CoreSettings, SettingsError
 
 

@@ -11,14 +11,14 @@ import json
 import logging
 import random
 from collections.abc import Awaitable, Callable
-from datetime import datetime
 
 from motorvarmare.booking import (
-    GUARD_DELAY, Window, active, desired_job, remaining_seconds, running, sync_calls, window)
+    GUARD_DELAY, Job, desired_jobs, remaining_seconds, running, running_block, sync_calls, window)
 from motorvarmare.clock import Clock
 from motorvarmare.contracts import (
     CORE_CLIENT_ID, CORE_RPC_TOPIC, TOPIC_COMMAND, TOPIC_CONFIG, TOPIC_CORE_ONLINE,
-    TOPIC_STATE, Command, ContractError, Reply, decode_command, encode, reply_topic)
+    TOPIC_MYWEBLOG_DATA, TOPIC_STATE, Command, ContractError, Reply, decode_command,
+    decode_myweblog_data, encode, reply_topic)
 from motorvarmare.core.commands import CommandHandler, RpcFailed, RpcTimeout
 from motorvarmare.core.config_store import ConfigStore
 from motorvarmare.core.discovery import Discovery
@@ -29,13 +29,10 @@ from motorvarmare.core.rpc import RpcClient
 from motorvarmare.core.shelly import (
     RpcCorrelator, ShellyError, is_switch_config_changed, parse_device_info, parse_get_status,
     parse_online, parse_switch_config, parse_switch_status, split_plug_topic)
-from motorvarmare.mqtt import Message, MqttClient
+from motorvarmare.mqtt import Message, MqttClient, MqttFactory
 from motorvarmare.settings import CoreSettings
 
 log = logging.getLogger(__name__)
-
-Will = tuple[str, bytes, bool]
-MqttFactory = Callable[[str, Will | None, Callable[[], None]], MqttClient]
 
 TICK_SECONDS = 1.0
 # Periodic `Shelly.GetStatus`, mainly for `wifi.rssi`; the plugs do not notify it.
@@ -78,18 +75,22 @@ class CoreService:
         self._rpc = RpcClient(RpcCorrelator(CORE_CLIENT_ID, rng), self._publish_rpc)
         self._commands = CommandHandler(
             self.registry, self._rpc, clock, self._after_command,
-            auto_off_seconds=settings.plug_auto_off_seconds, booked=self._request_sync)
+            auto_off_seconds=settings.plug_auto_off_seconds, booked=self._request_sync,
+            bookings_known=self._on_bookings_known)
         self._mqtt: MqttClient | None = None
         self._stopping = asyncio.Event()
         self._tasks: set[asyncio.Task] = set()
         self._busy: set[tuple[str, str]] = set()
-        self._guard_failed: dict[str, datetime | None] = {}  # plug id -> departure already warned about
+        self._guard_failed: dict[str, tuple] = {}  # plug id -> departures already warned about
         self._reboot_pending: set[str] = set()
         # Plugs whose adopt or rename configuration check has not completed yet, mapped to
         # the monotonic time of the next retry. This is the only place `auto_off` is installed.
         self._config_pending: dict[str, float] = {}
         # Plugs whose schedule needs a sync, mapped to the monotonic time it is due.
         self._sync_due: dict[str, float] = {}
+        # The `_attempt_key` of each plug's last sync attempt. A missing entry means the
+        # installed set is unknown, which forces a sync.
+        self._attempted: dict[str, tuple] = {}
         self._state_scheduled = False
         self._last_state_at: float | None = None
         self._next_status_check = clock.monotonic() + STATUS_CHECK_SECONDS
@@ -105,6 +106,7 @@ class CoreService:
         mqtt.subscribe("+/status/switch:0", self._on_plug_message)
         mqtt.subscribe("+/events/rpc", self._on_plug_message)
         mqtt.subscribe(CORE_RPC_TOPIC, lambda m: self._rpc.on_message(m.payload))
+        mqtt.subscribe(TOPIC_MYWEBLOG_DATA, self._on_myweblog)
         mqtt.start()
         try:
             while not self._stopping.is_set():
@@ -169,6 +171,7 @@ class CoreService:
         self._mqtt.publish(TOPIC_CORE_ONLINE, b"true", retain=True)
         self._publish_config()
         self._publish_state()
+        self._attempted.clear()  # what the plugs hold is not known after an outage
         # The plugs' `online` may be missing after a broker restart; query them all. Nothing
         # is decided on pre-outage state: the guard waits for the status read here.
         for plug in list(self.registry.plugs.values()):
@@ -239,6 +242,23 @@ class CoreService:
             if plug is not None:
                 self._require_config_check(plug)
 
+    # --- MyWeblog bookings ---------------------------------------------------------------
+
+    def _on_myweblog(self, msg: Message) -> None:
+        try:
+            data = decode_myweblog_data(msg.payload)
+        except (ContractError, RecursionError) as e:
+            log.warning("Invalid MyWeblog data: %s", e)
+            return
+        if data.bookings is not None:  # a failed fetch carries none: the last ones stay
+            self._spawn(self._commands.apply_bookings(data.bookings))
+
+    def _on_bookings_known(self) -> None:
+        """The first known bookings: every plug gets a full sync, not a create-only one."""
+        self._attempted.clear()
+        for plug in list(self.registry.plugs.values()):
+            self._request_sync(plug)
+
     # --- messages from plugs ----------------------------------------------------
 
     def _on_plug_message(self, msg: Message) -> None:
@@ -293,9 +313,13 @@ class CoreService:
             log.info("Plug %s %s", _label(plug),
                      "has contact" if now else "has lost contact")
             if now:
+                self._attempted.pop(plug.config.id, None)
                 self._refresh(plug, info=True)
-        if self._running_window(plug) is not None and plug.output is True:
-            plug.start_confirmed = True
+        if plug.output is True:
+            t = self._clock.now()
+            plug.confirmed.update(
+                w.start for d in self.registry.departures(plug.config, t)
+                if running(w := window(d.at), t))
         if changed or was != now:
             self._changed()
         self._maybe_reboot(plug)
@@ -442,90 +466,100 @@ class CoreService:
             del self._sync_due[plug_id]
             self._once((plug_id, "sync"), lambda: self._sync(plug))
 
-    def _booking(self, plug: Plug) -> tuple:
-        return (plug.config.departure_at, plug.start_confirmed)
+    def _attempt_key(self, plug: Plug) -> tuple[tuple[Job, ...], bool]:
+        """What a sync would install, and whether it may only create jobs.
+
+        The bookings are unknown for a linked, following plug until the first `data` message:
+        then deleting would wipe the jobs of bookings the plug still has to heat.
+        """
+        pc = plug.config
+        now = self._clock.now()
+        create_only = (pc.object_id is not None and pc.follow_myweblog
+                       and self.registry.bookings is None)
+        return desired_jobs(self.registry.departures(pc, now), now), create_only
 
     async def _sync(self, plug: Plug) -> None:
-        """Puts the booking's job into the plug's schedule: `Schedule.List`, then the diff."""
-        booking = self._booking(plug)
+        """Puts the plug's desired jobs into its schedule: `Schedule.List`, then the diff."""
+        plug_id = plug.config.id
+        key = self._attempt_key(plug)
+        self._attempted[plug_id] = key
+        desired, create_only = key
         now = self._clock.now()
-        departure = plug.config.departure_at
-        desired = None if plug.start_confirmed else desired_job(departure, now)
+
+        def current() -> bool:
+            return self._adopted(plug) and self._attempt_key(plug) == key
+
         # A refusal is warned once when the sync first fails; the 30 s retries log at debug.
         warn = plug.schedule_synced is not False
         listed = await self._call(plug, "Schedule.List", warn=warn)
         ok = listed is not None
-        if ok and self._booking(plug) == booking:
-            for call in sync_calls(desired, listed):
-                if not self._adopted(plug) or self._booking(plug) != booking:
-                    break  # the pending re-run works from the current booking
+        if ok and current():
+            for call in sync_calls(desired, listed, now, create_only=create_only):
+                if not current():
+                    break  # the pending re-run works from the current set
                 ok = await self._call(plug, call.method, call.params, warn=warn) is not None
                 if not ok:
                     break
         if not self._adopted(plug):
             return
-        if self._booking(plug) != booking:
-            # The booking changed during the pass; the re-run decides the state.
-            self._sync_due.setdefault(plug.config.id, 0.0)
+        if not current():
+            # The set changed during the pass; the re-run decides the state.
+            self._sync_due.setdefault(plug_id, 0.0)
         elif ok:
             plug.schedule_synced = True
-            plug.next_on_at = window(departure).start if desired is not None else None
+            plug.next_on_at = next((j.start for j in desired if j.start > now), None)
         else:
             plug.schedule_synced = False
             plug.next_on_at = None
-            self._sync_due.setdefault(plug.config.id, self._clock.monotonic() + SYNC_RETRY_SECONDS)
+            self._sync_due.setdefault(plug_id, self._clock.monotonic() + SYNC_RETRY_SECONDS)
         self._changed()
 
     # --- start guard -----------------------------------------------------------------------
 
-    def _running_window(self, plug: Plug) -> Window | None:
-        """The window of the plug's active booking while it is running, else `None`."""
-        now = self._clock.now()
-        departure = active(plug.config.departure_at, now)
-        if departure is None:
-            return None
-        w = window(departure)
-        return w if running(w, now) else None
-
     def _guard(self, plug: Plug) -> None:
-        """Confirms that the window started and switches the plug on if it did not."""
-        w = self._running_window(plug)
-        if w is None:
+        """Confirms that each running window started and switches the plug on if one did not."""
+        now = self._clock.now()
+        windows = [window(d.at) for d in self.registry.departures(plug.config, now)]
+        starts = {w.start for w in windows}
+        running_starts = {w.start for w in windows if running(w, now)}
+        if plug.reachable and plug.output is True:
+            plug.confirmed |= running_starts  # on already, or its job fired just before the window
+        plug.confirmed &= starts  # ended, cancelled and moved windows are forgotten
+        if not running_starts:
             if plug.guard_at is not None:
                 plug.guard_at = None
                 self._changed()
             return
-        if plug.start_confirmed or not plug.reachable or plug.output is None:
-            return
-        if plug.output:
-            plug.start_confirmed = True  # on already, or its job fired just before the window
-            return
-        if (self._clock.now() < w.start + GUARD_DELAY
+        unconfirmed = running_starts - plug.confirmed
+        if (not unconfirmed or not plug.reachable or plug.output is not False
+                or now < min(unconfirmed) + GUARD_DELAY
                 or self._commands.booking_in_progress(plug.config.id)):
             return
-        departure = plug.config.departure_at
-        self._once((plug.config.id, "guard"), lambda: self._run_guard(plug, departure))
+        deps = tuple(self.registry.departures(plug.config, now))
+        self._once((plug.config.id, "guard"), lambda: self._run_guard(plug, deps))
 
-    async def _run_guard(self, plug: Plug, departure: datetime | None) -> None:
-        def current() -> bool:
-            return (self._adopted(plug) and plug.config.departure_at == departure
-                    and not self._commands.booking_in_progress(plug.config.id))
+    async def _run_guard(self, plug: Plug, deps: tuple) -> None:
+        def unchanged() -> bool:
+            return (self._adopted(plug)
+                    and tuple(self.registry.departures(plug.config, self._clock.now())) == deps)
 
-        w = window(departure)
         now = self._clock.now()
-        if not current() or plug.start_confirmed or not running(w, now):
+        block = running_block(deps, now)
+        starts = {w.start for d in deps if running(w := window(d.at), now)}
+        if (not unchanged() or self._commands.booking_in_progress(plug.config.id)
+                or block is None or starts <= plug.confirmed):
             return
-        toggle_after = remaining_seconds(w, now, self._settings.plug_auto_off_seconds)
-        # The tick retries every second: warn on the first failure per booking only.
-        first_failure = self._guard_failed.get(plug.config.id, ...) != departure
+        toggle_after = remaining_seconds(block, now, self._settings.plug_auto_off_seconds)
+        # The tick retries every second: warn on the first failure per set of departures only.
+        first_failure = self._guard_failed.get(plug.config.id, ...) != deps
         if await self._call(plug, "Switch.Set", {"id": 0, "on": True, "toggle_after": toggle_after},
                             warn=first_failure) is None:
-            self._guard_failed[plug.config.id] = departure
+            self._guard_failed[plug.config.id] = deps
             return  # the next tick tries again
-        if not self._adopted(plug) or plug.config.departure_at != departure:
-            return  # a book changed the booking meanwhile; it owns the state now
+        if not unchanged():
+            return  # a book changed the departures meanwhile; it owns the state now
         plug.apply_output(True)
-        plug.start_confirmed = True
+        plug.confirmed |= starts
         plug.guard_at = self._clock.now()
         self._request_sync(plug)  # deletes a job that did not fire, so it cannot extend later
         log.warning("Plug %s: core switched it on – it was off inside the heating window",
@@ -622,6 +656,12 @@ class CoreService:
                 self._config_check(plug)
         for plug in plugs:
             self._maybe_reboot(plug)
+        for plug in plugs:
+            if self._attempted.get(plug.config.id) != self._attempt_key(plug):
+                self._request_sync(plug)
+        for plug_id in list(self._attempted):
+            if plug_id not in self.registry.plugs:
+                del self._attempted[plug_id]
         for plug_id in list(self._sync_due):
             plug = self.registry.plugs.get(plug_id)
             if plug is None:

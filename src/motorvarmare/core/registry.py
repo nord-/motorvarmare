@@ -6,8 +6,9 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 
+from motorvarmare.booking import Departure, departures, next_departure
 from motorvarmare.clock import Clock
-from motorvarmare.contracts import Config, PlugConfig, State
+from motorvarmare.contracts import Config, MwBooking, PlugConfig, State
 from motorvarmare.core.config_store import ConfigStore
 from motorvarmare.core.discovery import Discovery
 from motorvarmare.core.plugs import Contact, Plug
@@ -42,6 +43,8 @@ class Registry:
         self.config: Config = store.load()
         self.plugs: dict[str, Plug] = {
             p.id: Plug(p, clock, contact_factory()) for p in self.config.plugs}
+        # The MyWeblog bookings in memory; `None` means unknown.
+        self.bookings: tuple[MwBooking, ...] | None = None
 
     def by_prefix(self, prefix: str) -> Plug | None:
         return next((p for p in self.plugs.values() if p.config.prefix == prefix), None)
@@ -91,6 +94,12 @@ class Registry:
         self._commit(tuple(new if p.id == plug_id else p for p in self.config.plugs))
         plug.config = new
 
+    def link(self, plug_id: str, object_id: int | None, follow: bool) -> None:
+        plug = self._known(plug_id)
+        new = replace(plug.config, object_id=object_id, follow_myweblog=follow)
+        self._commit(tuple(new if p.id == plug_id else p for p in self.config.plugs))
+        plug.config = new
+
     def reorder(self, order: list[str] | tuple[str, ...]) -> None:
         ids = [p.id for p in self.config.plugs]
         if (not isinstance(order, (list, tuple)) or len(order) != len(ids)
@@ -107,9 +116,17 @@ class Registry:
         if plug.contact.reachable and plug.info is not None:
             self._discovery.add_direct(plug.config.prefix, plug.info)
 
+    def departures(self, pc: PlugConfig, now: datetime) -> list[Departure]:
+        """The plug's departures under `pc`, so a command can evaluate a config before saving it."""
+        return departures(pc, self.bookings, now)
+
     def state(self) -> State:
         low = self.config.low_power
+        now = self._clock.now()
         return State(
-            published_at=self._clock.now(),
-            plugs=tuple(self.plugs[p.id].snapshot(low) for p in self.config.plugs),
+            published_at=now,
+            plugs=tuple(
+                self.plugs[p.id].snapshot(
+                    low, next_departure(self.departures(self.plugs[p.id].config, now)))
+                for p in self.config.plugs),
             discovered=self._discovery.entries())
