@@ -136,3 +136,38 @@ def test_web_receives_state_but_not_plug_status(broker):
     assert wait_until(lambda: app in state.payloads()), broker.log()
     assert plug not in everything.payloads() + status.payloads(), \
         f"web read plug status\n{broker.log()}"
+
+
+def test_myweblog_cannot_publish_command(broker):
+    myweblog = client(broker, "myweblog")
+    assert_denied(broker, myweblog, "motorvarmare/command", "motorvarmare/myweblog/online")
+
+
+def test_myweblog_cannot_publish_plug_rpc(broker):
+    myweblog = client(broker, "myweblog")
+    assert_denied(broker, myweblog, f"{PREFIX}/rpc", "motorvarmare/myweblog/online")
+
+
+def test_myweblog_can_publish_data_and_online(broker):
+    assert_allowed(broker, client(broker, "myweblog"),
+                   ["motorvarmare/myweblog/data", "motorvarmare/myweblog/online"])
+
+
+def test_web_can_publish_myweblog_fetch(broker):
+    assert_allowed(broker, client(broker, "web"), ["motorvarmare/myweblog/fetch"])
+
+
+def test_web_cannot_publish_myweblog_data(broker):
+    web = client(broker, "web")
+    assert_denied(broker, web, "motorvarmare/myweblog/data", "motorvarmare/command")
+
+
+def test_shelly_cannot_read_myweblog_data(broker):
+    shelly = client(broker, "shelly", PREFIX)
+    data = Collector(shelly, "motorvarmare/myweblog/data")
+    rpc = Collector(shelly, f"{PREFIX}/rpc")
+    core = client(broker, "core")
+    secret = publish_marked(core, "motorvarmare/myweblog/data")
+    control = publish_marked(core, f"{PREFIX}/rpc")
+    assert wait_until(lambda: control in rpc.payloads()), broker.log()
+    assert secret not in data.payloads(), f"shelly read myweblog data\n{broker.log()}"
