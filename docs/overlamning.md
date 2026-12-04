@@ -110,6 +110,23 @@ Platform/language for the services has not been decided. Rickard is a .NET devel
 - The **control page** is opened in a new tab via a link, not in an iframe (third-party cookies are blocked in iframes, especially Safari).
 - Login is built in the app: HTTPS (via Funnel), hashed passwords, limiting of login attempts.
 
+## Scheduling: accepted behaviour
+
+Decided with Rickard while designing slice 2 (2026-12-01) and slice 3 (2026-12-03 and 2026-12-04). These are deliberate and not defects.
+
+- **Every primary MyWeblog booking heats, whatever its booking type.** A maintenance booking usually means flying to the workshop. A booking queued behind another (`is_primary: false`) does not heat until it moves up.
+- **Only overlapping or touching windows merge.** A gap between two windows is not bridged: the aircraft is not necessarily back in the hangar, and its engine is warm anyway.
+- **MyWeblog is fetched every 30 minutes.** A booking made less than 5 h ahead can start heating up to 30 minutes late, and a cancellation can be picked up 30 minutes late. "Fetch now" in admin covers the case right after booking.
+- **A failed fetch keeps the last fetched bookings in force, with no age limit.** Losing the heat for a real booking is worse than heating for a cancelled one, and admin shows the error all the time. The bookings are kept in memory only.
+- **While the bookings are unknown, `core` only creates jobs.** That is from a `core` start until a fetch has succeeded, which lasts as long as MyWeblog cannot be reached or rejects the key. On a linked plug that follows MyWeblog, the job of a manual booking that is cancelled or moved in that state stays in the plug and fires once, for 6 h at most. Jobs whose start has passed are still deleted, so they do not fill the plug's schedule.
+- **The first bookings known after a `core` start are not a change.** The change rule does not run for them. A plug that is on for a booking cancelled meanwhile runs to the end of its timer, and a plug that reads off inside a running window is switched on by the start guard, with its warning in admin.
+- **A booking that disappears switches the plug off when no other window covers the moment**, even if a member switched the plug on by hand inside the window. The booking is the reason the plug is on.
+- **A block that only shrinks keeps the plug's timer.** When a later overlapping booking is cancelled while an earlier window still runs, the plug heats on to the old end at most.
+- **A change that cannot reach the plug is not retried as a command.** A window that should start is started by the guard on regained contact; a window that should end runs on to its `toggle_after`.
+- **In a block of overlapping windows, a later window is confirmed by the output being on.** If that window's own job is missing from the plug, the plug switches off at the earlier window's end and the guard does not act. Admin shows "plug schedule out of step – retrying" while the sync fails.
+- **A manual switch-on followed within 6 h by a window's job ends 6 h after that job**, so up to 2 h earlier than the manual switch-on alone. No plug is on for more than 8 h from a single command.
+- **The widget shows the next booking's time per plug and never a name.** Names and booking types are shown in admin only, are never logged or written to disk, and are not in `/api/status`.
+
 ## Installation order (proposal)
 
 1. Flash the Lexar card with Raspberry Pi OS Lite 64-bit. Configure SSH, fixed IP, log2ram. Install Mosquitto and Tailscale.
