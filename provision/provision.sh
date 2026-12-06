@@ -36,9 +36,82 @@ install_logged() {
   return "$rc"
 }
 
-# load_provision_env FILE: reads provision.env and requires all keys the app needs.
+# load_provision_env FILE: reads provision.env. An empty value (or a missing key) means "keep what is
+# already provisioned"; require_provisioned checks that there is something to keep.
 load_provision_env() {
-  load_env "$1" "${PROVISION_ENV_KEYS[@]}"
+  local key known=" ${PROVISION_ENV_KEYS[*]} "
+  local -a env_keys unknown=()
+  load_env "$1"
+  mapfile -t env_keys < <(printf '%s\n' "${!ENV[@]}" | sort)
+  for key in "${env_keys[@]}"; do
+    if [[ -n $key && $known != *" $key "* ]]; then
+      unknown+=("$key")
+    fi
+  done
+  if ((${#unknown[@]} > 0)); then
+    log_warn "provision.env has keys the script does not use, so they are ignored: ${unknown[*]}." \
+      "Check the spelling; a misspelled key leaves the real one empty and keeps the old value."
+  fi
+  for key in "${PROVISION_ENV_KEYS[@]}"; do
+    ENV[$key]=${ENV[$key]:-}
+  done
+}
+
+# existing_client_id: the MYWEBLOG_CLIENT_ID in the service's env file, empty when there is none.
+existing_client_id() {
+  local file="$CONFIG_DIR/myweblog.env"
+  [[ -f $file ]] || return 0
+  sed -n 's/^MYWEBLOG_CLIENT_ID=//p' "$file"
+}
+
+# key_provisioned KEY: 0 if everything that is provisioned from KEY already exists on the Pi.
+key_provisioned() {
+  local key=$1 entry service name k found=0
+  for entry in "${MQTT_ACCOUNTS[@]}"; do
+    [[ ${entry#*:} == "$key" ]] || continue
+    found=1
+    grep -q "^${entry%%:*}:" "$MQTT_PASSWD" 2> /dev/null || return 1
+  done
+  for entry in "${APP_CREDENTIALS[@]}"; do
+    IFS=: read -r service name k <<< "$entry"
+    [[ $k == "$key" ]] || continue
+    found=1
+    [[ -f $CREDSTORE_DIR/motorvarmare-$service.$name ]] || return 1
+  done
+  if [[ $key == MYWEBLOG_CLIENT_ID ]]; then
+    found=1
+    [[ -n $(existing_client_id) ]] || return 1
+  fi
+  ((found))
+}
+
+# require_provisioned: aborts, listing every key that is empty although nothing is provisioned from it yet.
+# An empty MYWEBLOG_CLIENT_ID is filled in from the existing env file.
+require_provisioned() {
+  local key
+  local -a missing=()
+  for key in "${PROVISION_ENV_KEYS[@]}"; do
+    [[ -z ${ENV[$key]:-} ]] || continue
+    key_provisioned "$key" || missing+=("$key")
+  done
+  ((${#missing[@]} == 0)) \
+    || die "provision.env has no value for ${missing[*]}, and nothing is provisioned from it yet"
+  [[ -n ${ENV[MYWEBLOG_CLIENT_ID]} ]] || ENV[MYWEBLOG_CLIENT_ID]=$(existing_client_id)
+}
+
+# warn_values_left: reminds to blank the secrets in provision.env once they are provisioned.
+# MYWEBLOG_CLIENT_ID is not a secret (it is written to myweblog.env), so it is left out.
+warn_values_left() {
+  local key
+  local -a left=()
+  for key in "${PROVISION_ENV_KEYS[@]}"; do
+    [[ $key != MYWEBLOG_CLIENT_ID && -n ${ENV[$key]:-} ]] && left+=("$key")
+  done
+  if ((${#left[@]} > 0)); then
+    log_warn "provision.env still holds values for: ${left[*]}. They are provisioned now;" \
+      "blank them (KEY=) so no secret stays in plain text. An empty value keeps what is provisioned."
+  fi
+  return 0
 }
 
 # Step 1: precheck.
@@ -47,6 +120,7 @@ step_precheck() {
   # The units hard-code PYTHONPATH=/opt/motorvarmare/src.
   [[ $REPO_DIR == "$APP_DIR" ]] || die "Run the script from the clone in $APP_DIR, not from $REPO_DIR."
   load_provision_env "$REPO_DIR/provision/provision.env"
+  require_provisioned
 }
 
 # app_packages: the app's runtime dependencies from deploy/apt-packages.txt, one per line.
@@ -106,51 +180,79 @@ MQTT_PASSWD=/etc/mosquitto/passwd
 MQTT_ACCOUNTS=(shelly:MQTT_SHELLY_PASSWORD core:MQTT_CORE_PASSWORD web:MQTT_WEB_PASSWORD
   myweblog:MQTT_MYWEBLOG_PASSWORD)
 
-# mqtt_passwd_content: the password file's plain-text lines (account:password), one per account.
+# mqtt_passwd_content: the plain-text lines (account:password) of the accounts that have a value in
+# provision.env. The others keep the hash that is already in the password file.
 mqtt_passwd_content() {
-  local account
+  local account key
   for account in "${MQTT_ACCOUNTS[@]}"; do
-    printf '%s:%s\n' "${account%%:*}" "${ENV[${account#*:}]}"
+    key=${account#*:}
+    [[ -z ${ENV[$key]:-} ]] || printf '%s:%s\n' "${account%%:*}" "${ENV[$key]}"
   done
 }
 
-# mqtt_passwd_fingerprint: sha256 (hex) of the accounts and their passwords.
-mqtt_passwd_fingerprint() {
-  mqtt_passwd_content | sha256sum | cut -d' ' -f1
-}
-
-# _mqtt_passwd_stale FINGERPRINT: 0 if the password file must be rebuilt.
-_mqtt_passwd_stale() {
-  local fp=$1 fp_file="$MQTT_STATE_DIR/mqtt-passwd.sha256"
-  [[ -f $MQTT_PASSWD ]] || return 0
-  [[ $(stat -c '%U:%G %a' "$MQTT_PASSWD") == "mosquitto:mosquitto 600" ]] || return 0
+# _mqtt_account_stale ACCOUNT LINE: 0 if the account's hash must be written (not in the password file,
+# or its password has changed since the fingerprint was saved).
+_mqtt_account_stale() {
+  local account=$1 fp_file="$MQTT_STATE_DIR/mqtt-passwd-$1.sha256" fp
+  fp=$(printf '%s\n' "$2" | sha256sum | cut -d' ' -f1)
+  grep -q "^$account:" "$MQTT_PASSWD" 2> /dev/null || return 0
   [[ -f $fp_file && $(< "$fp_file") == "$fp" ]] || return 0
   return 1
 }
 
-# _mqtt_passwd_rebuild FINGERPRINT: builds the password file atomically; passwords never reach an argument list.
-_mqtt_passwd_rebuild() {
-  local fp=$1 tmp
-  tmp=$(umask 077 && mktemp /etc/mosquitto/.passwd.XXXXXX)
-  mqtt_passwd_content > "$tmp"
-  mosquitto_passwd -U "$tmp"
+# _mqtt_passwd_update LINE...: hashes the plain-text lines (account:password) and replaces those accounts
+# in the password file; the other configured accounts keep their lines and accounts that are no longer in
+# MQTT_ACCOUNTS are dropped. Built atomically; passwords never reach an argument list.
+_mqtt_passwd_update() {
+  local dir tmp new line account accounts dropped
+  dir=$(dirname "$MQTT_PASSWD")
+  tmp=$(umask 077 && mktemp "$dir/.passwd.XXXXXX")
+  new=$(umask 077 && mktemp "$dir/.passwd.XXXXXX")
+  printf '%s\n' "$@" > "$new"
+  mosquitto_passwd -U "$new"
+  if [[ -f $MQTT_PASSWD ]]; then
+    accounts=$(printf '%s\n' "${MQTT_ACCOUNTS[@]%%:*}")
+    awk -F: -v known=" ${accounts//$'\n'/ } " \
+      'NR == FNR { skip[$1] = 1; next } !($1 in skip) && index(known, " " $1 " ")' \
+      "$new" "$MQTT_PASSWD" > "$tmp"
+    dropped=$(cut -d: -f1 "$MQTT_PASSWD" | grep -vxF "$accounts" || true)
+    if [[ -n $dropped ]]; then
+      log_info "Removing accounts that are no longer configured: ${dropped//$'\n'/ }"
+    fi
+  fi
+  cat "$new" >> "$tmp"
+  rm -f "$new"
   chown mosquitto:mosquitto "$tmp"
   chmod 600 "$tmp"
   mv "$tmp" "$MQTT_PASSWD"
-  (umask 077 && printf '%s
-' "$fp" > "$MQTT_STATE_DIR/mqtt-passwd.sha256")
+  for line in "$@"; do
+    account=${line%%:*}
+    (umask 077 && printf '%s\n' "$line" | sha256sum | cut -d' ' -f1 > "$MQTT_STATE_DIR/mqtt-passwd-$account.sha256")
+  done
 }
 
 # Step 5: Mosquitto. The password file and the ACL are installed first: the config points to them, and a
 # restart without them fails. Mosquitto reads both after dropping its privileges.
 step_mosquitto() {
-  local fp reload=0
+  local account line reload=0
+  local -a stale=()
   install -d -m 700 "$MQTT_STATE_DIR"
+  rm -f "$MQTT_STATE_DIR/mqtt-passwd.sha256"
 
-  fp=$(mqtt_passwd_fingerprint)
-  if _mqtt_passwd_stale "$fp"; then
-    log_info "Rebuilding the Mosquitto password file"
-    _mqtt_passwd_rebuild "$fp"
+  while IFS= read -r line; do
+    account=${line%%:*}
+    if _mqtt_account_stale "$account" "$line"; then
+      stale+=("$line")
+    fi
+  done < <(mqtt_passwd_content)
+  if ((${#stale[@]} > 0)); then
+    log_info "Updating the Mosquitto password file ($(printf '%s ' "${stale[@]%%:*}"))"
+    _mqtt_passwd_update "${stale[@]}"
+    reload=1
+  fi
+  if [[ -f $MQTT_PASSWD && $(stat -c '%U:%G %a' "$MQTT_PASSWD") != "mosquitto:mosquitto 600" ]]; then
+    chown mosquitto:mosquitto "$MQTT_PASSWD"
+    chmod 600 "$MQTT_PASSWD"
     reload=1
   fi
   if install_logged "$FILES_DIR/mosquitto/acl" /etc/mosquitto/acl 600 mosquitto:mosquitto; then
@@ -244,11 +346,12 @@ APP_CREDENTIALS=(
   myweblog:api-key:MYWEBLOG_API_KEY
 )
 
-# app_credentials: encrypts all credentials; a changed credential triggers a restart of the service.
+# app_credentials: encrypts the credentials that have a value in provision.env; a changed credential triggers a restart of the service.
 app_credentials() {
   local entry service name key rc
   for entry in "${APP_CREDENTIALS[@]}"; do
     IFS=: read -r service name key <<< "$entry"
+    [[ -n ${ENV[$key]:-} ]] || continue
     rc=0
     install_credential "$service" "$name" "${ENV[$key]}" || rc=$?
     case $rc in
@@ -538,19 +641,37 @@ _no_secrets_in_env() {
   env_has_no_secrets "${files[@]}"
 }
 
+# mqtt_password SERVICE KEY: the service's MQTT password for the checks; from provision.env, or else
+# decrypted from its credential.
+mqtt_password() {
+  local service=$1 key=$2
+  if [[ -n ${ENV[$key]:-} ]]; then
+    printf '%s' "${ENV[$key]}"
+  else
+    systemd-creds decrypt --name=mqtt-password "$CREDSTORE_DIR/motorvarmare-$service.mqtt-password" -
+  fi
+}
+
 # Step 12: summary. Each check gives OK/FAIL; FAIL gives a non-zero exit code at the end.
 step_summary() {
-  local cfg web_cfg host
+  local cfg web_cfg host core_pw web_pw unreadable=""
   CHECK_FAILURES=0
-  cfg=$(mqtt_client_env core "${ENV[MQTT_CORE_PASSWORD]}")
-  web_cfg=$(mqtt_client_env web "${ENV[MQTT_WEB_PASSWORD]}")
+  # A password that cannot be decrypted is a failure of its own: with an empty password the web account's
+  # publish is also refused, so the ACL check would pass for the wrong reason.
+  core_pw=$(mqtt_password core MQTT_CORE_PASSWORD) || { core_pw=""; unreadable+=" core"; }
+  web_pw=$(mqtt_password web MQTT_WEB_PASSWORD) || { web_pw=""; unreadable+=" web"; }
+  cfg=$(mqtt_client_env core "$core_pw")
+  web_cfg=$(mqtt_client_env web "$web_pw")
   host=$(public_host 2> /dev/null) || host=""
 
   echo
   echo "== Summary =="
-  check "Mosquitto active and listening on 0.0.0.0:1883"     "sudo systemctl status mosquitto; journalctl -u mosquitto -n 30" -- _mosquitto_listens
+  check "The MQTT credentials for the checks can be decrypted" \
+    "systemd-creds could not decrypt the credential for:$unreadable; check /etc/credstore.encrypted and the host key, or set the password in provision.env and run the script again" \
+    -- test -z "$unreadable"
+  check "Mosquitto active and listening on 0.0.0.0:1883"    "sudo systemctl status mosquitto; journalctl -u mosquitto -n 30" -- _mosquitto_listens
   check "Publish/subscribe with the core account" \
-    "check passwords in provision.env and /etc/mosquitto/passwd" -- _mqtt_pubsub_works "$cfg"
+    "check the core credential in /etc/credstore.encrypted against /etc/mosquitto/passwd; set a new MQTT_CORE_PASSWORD in provision.env and run the script again to replace both" -- _mqtt_pubsub_works "$cfg"
   check "The web account cannot publish to test/rpc" \
     "check /etc/mosquitto/acl and sudo systemctl reload mosquitto" -- _web_publish_denied "$cfg" "$web_cfg"
   check "Anonymous connection denied"     "check allow_anonymous false in /etc/mosquitto/conf.d/motorvarmare.conf" -- _mqtt_anonymous_denied
@@ -584,6 +705,8 @@ step_summary() {
   if ((NEEDS_REBOOT)); then
     echo "NOTE: the Pi needs a reboot (sudo reboot); then run the script again."
   fi
+
+  warn_values_left
 
   # Clean up before returning: errexit must not skip removing the client config.
   local rc=0

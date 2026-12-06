@@ -48,47 +48,183 @@ cred() {
   [[ "$output" == *root* ]]
 }
 
-@test "the precheck requires the nine keys and not MQTT_APP_PASSWORD" {
+# envfile CONTENT: writes a provision.env with mode 600 owned by the test user and loads it.
+load_env_file() {
   export ENV_ALLOWED_OWNERS
   ENV_ALLOWED_OWNERS="$(id -un)"
   f="$BATS_TEST_TMPDIR/provision.env"
-  keys="MQTT_SHELLY_PASSWORD MQTT_CORE_PASSWORD MQTT_WEB_PASSWORD WIDGET_PASSWORD_HASH ADMIN_PASSWORD_HASH WEB_SESSION_SECRET MYWEBLOG_CLIENT_ID MYWEBLOG_API_KEY MQTT_MYWEBLOG_PASSWORD"
-  for k in $keys; do
-    printf '%s=fake\n' $keys | grep -v "^$k=" > "$f"
-    chmod 600 "$f"
-    run bash -c 'source "$1"; load_provision_env "$2"' _ "$PROVISION" "$f"
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"$k"* ]]
-  done
-  printf '%s=fake\n' $keys > "$f"
+  printf '%s\n' "$1" > "$f"
+  chmod 600 "$f"
+}
+
+@test "load_provision_env accepts empty and missing keys and leaves every known key set" {
+  load_env_file "MQTT_CORE_PASSWORD=
+WEB_SESSION_SECRET=fake-key"
+  run bash -c 'source "$1"; load_provision_env "$2"
+    for k in "${PROVISION_ENV_KEYS[@]}"; do printf "%s=[%s]\n" "$k" "${ENV[$k]}"; done' _ "$PROVISION" "$f"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"MQTT_CORE_PASSWORD=[]"* ]]
+  [[ "$output" == *"MQTT_SHELLY_PASSWORD=[]"* ]]
+  [[ "$output" == *"WEB_SESSION_SECRET=[fake-key]"* ]]
+}
+
+@test "load_provision_env warns about keys it does not use, without printing their values" {
+  load_env_file "MQTT_CORE_PASWORD=fake-typo
+MQTT_APP_PASSWORD=fake-legacy
+MQTT_CORE_PASSWORD=fake-core"
   run bash -c 'source "$1"; load_provision_env "$2"' _ "$PROVISION" "$f"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[warning] provision.env has keys the script does not use, so they are ignored: MQTT_APP_PASSWORD MQTT_CORE_PASWORD."* ]]
+  [[ "$output" != *fake* ]]
+  load_env_file "MQTT_CORE_PASSWORD=fake-core"
+  run bash -c 'source "$1"; load_provision_env "$2"' _ "$PROVISION" "$f"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+# prov KEYS_WITH_VALUES: runs require_provisioned in a sandbox where nothing is provisioned yet; the keys
+# given (space separated) have a value, the rest are empty. EXISTING lists what already exists on the Pi.
+prov() {
+  bash -c 'source "$1"; D=$2; CREDSTORE_DIR=$D/cred; CONFIG_DIR=$D/etc; MQTT_PASSWD=$D/passwd
+    mkdir -p "$CREDSTORE_DIR" "$CONFIG_DIR"; : > "$MQTT_PASSWD"
+    for k in "${PROVISION_ENV_KEYS[@]}"; do ENV[$k]=; done
+    for k in $3; do ENV[$k]=fake; done
+    eval "$4"
+    require_provisioned; echo "client=${ENV[MYWEBLOG_CLIENT_ID]}"' _ "$PROVISION" "$BATS_TEST_TMPDIR" "$1" "${2:-:}"
+}
+
+ALL_KEYS="MQTT_SHELLY_PASSWORD MQTT_CORE_PASSWORD MQTT_WEB_PASSWORD WIDGET_PASSWORD_HASH ADMIN_PASSWORD_HASH WEB_SESSION_SECRET MYWEBLOG_CLIENT_ID MYWEBLOG_API_KEY MQTT_MYWEBLOG_PASSWORD"
+
+# existing_everything: shell code that creates everything the script provisions from provision.env.
+existing_everything='
+  printf "%s\n" shelly:h core:h web:h myweblog:h > "$MQTT_PASSWD"
+  for c in core.mqtt-password web.mqtt-password web.widget-password-hash web.admin-password-hash \
+    web.session-secret myweblog.mqtt-password myweblog.api-key; do : > "$CREDSTORE_DIR/motorvarmare-$c"; done
+  printf "MQTT_HOST=127.0.0.1\nMYWEBLOG_CLIENT_ID=42\n" > "$CONFIG_DIR/myweblog.env"'
+
+@test "require_provisioned: all values set passes on a fresh Pi" {
+  run prov "$ALL_KEYS"
   [ "$status" -eq 0 ]
 }
 
-@test "mqtt_passwd_fingerprint covers shelly, core, web and myweblog" {
-  expected=$(printf 'shelly:s1\ncore:c1\nweb:w1\nmyweblog:m1\n' | sha256sum | cut -d' ' -f1)
-  fp() {
-    bash -c 'source "$1"; ENV[MQTT_SHELLY_PASSWORD]=$2; ENV[MQTT_CORE_PASSWORD]=$3; ENV[MQTT_WEB_PASSWORD]=$4
-      ENV[MQTT_MYWEBLOG_PASSWORD]=$5; mqtt_passwd_fingerprint' _ "$PROVISION" "$@"
-  }
-  [ "$(fp s1 c1 w1 m1)" = "$expected" ]
-  [ "$(fp s1 c1 w2 m1)" != "$expected" ]
-  [ "$(fp s1 c2 w1 m1)" != "$expected" ]
-  [ "$(fp s2 c1 w1 m1)" != "$expected" ]
-  [ "$(fp s1 c1 w1 m2)" != "$expected" ]
+@test "require_provisioned: every key is required while nothing is provisioned, and all are listed" {
+  for k in $ALL_KEYS; do
+    run prov "${ALL_KEYS/$k/}"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"no value for $k,"* ]]
+  done
+  run prov ""
+  [ "$status" -ne 0 ]
+  for k in $ALL_KEYS; do [[ "$output" == *"$k"* ]]; done
 }
 
-@test "the password file is built with the same accounts as the fingerprint" {
+@test "require_provisioned: all values empty passes when everything is provisioned, client id is kept" {
+  run prov "" "$existing_everything"
+  [ "$status" -eq 0 ]
+  [ "$output" = "client=42" ]
+}
+
+@test "require_provisioned: a value in the file wins over the existing client id" {
+  run prov "MYWEBLOG_CLIENT_ID" "$existing_everything"
+  [ "$status" -eq 0 ]
+  [ "$output" = "client=fake" ]
+}
+
+@test "require_provisioned: an account without a hash or a credential without a file needs a value" {
+  run prov "" "$existing_everything; : > \"\$MQTT_PASSWD\""
+  [ "$status" -ne 0 ]
+  [[ "$output" == *MQTT_SHELLY_PASSWORD* && "$output" == *MQTT_CORE_PASSWORD* ]]
+  [[ "$output" != *WEB_SESSION_SECRET* ]]
+  run prov "" "$existing_everything; rm \"\$CREDSTORE_DIR/motorvarmare-myweblog.api-key\""
+  [ "$status" -ne 0 ]
+  [[ "$output" == *MYWEBLOG_API_KEY* && "$output" != *MQTT_MYWEBLOG_PASSWORD* ]]
+  run prov "" "$existing_everything; rm \"\$CONFIG_DIR/myweblog.env\""
+  [ "$status" -ne 0 ]
+  [[ "$output" == *MYWEBLOG_CLIENT_ID* ]]
+}
+
+@test "warn_values_left names the keys that still hold a value, not the client id" {
+  run bash -c 'source "$1"; for k in "${PROVISION_ENV_KEYS[@]}"; do ENV[$k]=; done
+    warn_values_left' _ "$PROVISION"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run bash -c 'source "$1"; for k in "${PROVISION_ENV_KEYS[@]}"; do ENV[$k]=; done
+    ENV[MQTT_CORE_PASSWORD]=fake-core; ENV[MYWEBLOG_API_KEY]=fake-api; ENV[MYWEBLOG_CLIENT_ID]=1
+    warn_values_left' _ "$PROVISION"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[warning] provision.env still holds values for: MQTT_CORE_PASSWORD MYWEBLOG_API_KEY."* ]]
+  [[ "$output" != *MYWEBLOG_CLIENT_ID* && "$output" != *fake* ]]
+}
+
+@test "mqtt_passwd_content lists only the accounts that have a value" {
   run bash -c 'source "$1"; ENV[MQTT_SHELLY_PASSWORD]=s1; ENV[MQTT_CORE_PASSWORD]=c1; ENV[MQTT_WEB_PASSWORD]=w1
     ENV[MQTT_MYWEBLOG_PASSWORD]=m1; mqtt_passwd_content' _ "$PROVISION"
   [ "$status" -eq 0 ]
   [ "$output" = "$(printf 'shelly:s1\ncore:c1\nweb:w1\nmyweblog:m1')" ]
+  run bash -c 'source "$1"; ENV[MQTT_SHELLY_PASSWORD]=; ENV[MQTT_CORE_PASSWORD]=c1; ENV[MQTT_WEB_PASSWORD]=
+    ENV[MQTT_MYWEBLOG_PASSWORD]=m1; mqtt_passwd_content' _ "$PROVISION"
+  [ "$output" = "$(printf 'core:c1\nmyweblog:m1')" ]
+}
+
+# mosq: runs shell code with the password file and state directory in the test directory and stubs for
+# chown and mosquitto_passwd (-U replaces each password with HASH(<password>)).
+mosq() {
+  bash -c 'source "$1"; MQTT_PASSWD=$2/passwd; MQTT_STATE_DIR=$2/state; mkdir -p "$MQTT_STATE_DIR"
+    chown() { :; }
+    mosquitto_passwd() { sed -i "s/^\([^:]*\):\(.*\)\$/\1:HASH(\2)/" "$2"; }
+    eval "$3"' _ "$PROVISION" "$BATS_TEST_TMPDIR" "$1"
+}
+
+@test "_mqtt_account_stale: missing account, changed password and unchanged password" {
+  run mosq '_mqtt_account_stale core core:c1'
+  [ "$status" -eq 0 ]
+  mosq '_mqtt_passwd_update core:c1'
+  run mosq '_mqtt_account_stale core core:c1'
+  [ "$status" -eq 1 ]
+  run mosq '_mqtt_account_stale core core:c2'
+  [ "$status" -eq 0 ]
+}
+
+@test "_mqtt_passwd_update hashes the given accounts and keeps the others" {
+  mosq '_mqtt_passwd_update shelly:s1 core:c1 web:w1'
+  [ "$(stat -c %a "$BATS_TEST_TMPDIR/passwd")" = 600 ]
+  mosq '_mqtt_passwd_update core:c2'
+  run sort "$BATS_TEST_TMPDIR/passwd"
+  [ "$output" = "$(printf 'core:HASH(c2)\nshelly:HASH(s1)\nweb:HASH(w1)')" ]
+  run bash -c 'compgen -G "$1/.passwd.*"' _ "$BATS_TEST_TMPDIR"
+  [ "$status" -ne 0 ]
+  grep -q . "$BATS_TEST_TMPDIR/state/mqtt-passwd-core.sha256"
+}
+
+@test "_mqtt_passwd_update drops accounts that are no longer configured and says so" {
+  printf 'legacy:HASH(x)\ncore:HASH(c1)\n' > "$BATS_TEST_TMPDIR/passwd"
+  run mosq '_mqtt_passwd_update web:w1'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Removing accounts that are no longer configured: legacy"* ]]
+  run sort "$BATS_TEST_TMPDIR/passwd"
+  [ "$output" = "$(printf 'core:HASH(c1)\nweb:HASH(w1)')" ]
+}
+
+@test "step_mosquitto updates only the accounts that are stale and leaves the old fingerprint file out" {
+  log="$BATS_TEST_TMPDIR/log"
+  : > "$log"
+  run bash -c 'source "$1"; MQTT_STATE_DIR=$2/state; LOG=$3
+    ENV[MQTT_SHELLY_PASSWORD]=; ENV[MQTT_CORE_PASSWORD]=c1; ENV[MQTT_WEB_PASSWORD]=w1; ENV[MQTT_MYWEBLOG_PASSWORD]=
+    mkdir -p "$MQTT_STATE_DIR"; : > "$MQTT_STATE_DIR/mqtt-passwd.sha256"
+    _mqtt_account_stale() { [[ $1 == core ]]; }
+    _mqtt_passwd_update() { echo "update $*" >> "$LOG"; }
+    install_logged() { return 1; }
+    systemctl() { echo "systemctl $*" >> "$LOG"; }
+    step_mosquitto 2> /dev/null; [[ ! -e $MQTT_STATE_DIR/mqtt-passwd.sha256 ]]' _ "$PROVISION" "$BATS_TEST_TMPDIR" "$log"
+  [ "$status" -eq 0 ]
+  grep -qx "update core:c1" "$log"
+  grep -qx "systemctl reload mosquitto" "$log"
 }
 
 @test "step_mosquitto installs the ACL with 600 mosquitto:mosquitto and reloads" {
   log="$BATS_TEST_TMPDIR/log"
-  run bash -c 'source "$1"; MQTT_STATE_DIR=$2/state; LOG=$3; '"$FAKE_ENV"'
-    _mqtt_passwd_stale() { return 1; }
+  run bash -c 'source "$1"; MQTT_STATE_DIR=$2/state; MQTT_PASSWD=$2/none; LOG=$3; '"$FAKE_ENV"'
+    _mqtt_account_stale() { return 1; }
     install_logged() { echo "install $*" >> "$LOG"; [[ $2 == /etc/mosquitto/acl ]]; }
     systemctl() { echo "systemctl $*" >> "$LOG"; }
     step_mosquitto' _ "$PROVISION" "$BATS_TEST_TMPDIR" "$log"
@@ -173,6 +309,26 @@ cred() {
     install_credential() { return 1; }
     app_credentials 2> /dev/null; echo "core=${RESTART[core]:-0} web=${RESTART[web]:-0} myweblog=${RESTART[myweblog]:-0}"' _ "$PROVISION"
   [ "$output" = "core=0 web=0 myweblog=0" ]
+}
+
+@test "app_credentials skips the keys that are empty in provision.env" {
+  log="$BATS_TEST_TMPDIR/log"
+  run bash -c 'source "$1"; LOG=$2; '"$FAKE_ENV"'; ENV[WEB_SESSION_SECRET]=; ENV[MQTT_CORE_PASSWORD]=
+    install_credential() { echo "$1 $2" >> "$LOG"; return 0; }
+    app_credentials 2> /dev/null' _ "$PROVISION" "$log"
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$log")" -eq 5 ]
+  not_grep -q "session-secret" "$log"
+  not_grep -q "^core " "$log"
+}
+
+@test "mqtt_password prefers provision.env and decrypts the credential when the value is empty" {
+  run bash -c 'source "$1"; ENV[MQTT_CORE_PASSWORD]=fake-core
+    systemd-creds() { echo should-not-run; }; mqtt_password core MQTT_CORE_PASSWORD' _ "$PROVISION"
+  [ "$output" = "fake-core" ]
+  run bash -c 'source "$1"; ENV[MQTT_CORE_PASSWORD]=; CREDSTORE_DIR=/store
+    systemd-creds() { echo "$*"; }; mqtt_password core MQTT_CORE_PASSWORD' _ "$PROVISION"
+  [ "$output" = "decrypt --name=mqtt-password /store/motorvarmare-core.mqtt-password -" ]
 }
 
 @test "myweblog_env prints the broker, the account and the client id" {
@@ -323,6 +479,31 @@ SERVE_ACTIVE='{"Web":{"pi.example-tailnet.ts.net:443":{"Handlers":{"/":{"Proxy":
   [[ "$output" == *"the core account|"*"_mqtt_pubsub_works $d/core"* ]]
   [[ "$output" != *"the motorvarmare account"* ]]
   rm -rf "$d"
+}
+
+# summary_creds ENV_CODE CREDS_CODE: runs step_summary with every check stubbed except the one that
+# says whether the credentials for the checks could be decrypted, and prints that check's result.
+summary_creds() {
+  d=$(mktemp -d)
+  bash -c 'source "$1"; D=$2; CREDSTORE_DIR=/store; '"$FAKE_ENV"'; eval "$3"; eval "$4"
+    mqtt_client_env() { mkdir -p "$D/$1"; echo "$D/$1"; }
+    check() { if [[ $1 == *decrypted* ]]; then shift 3; if "$@"; then echo "creds OK"; else echo "creds FAIL"; fi; fi; }
+    step_summary 2> /dev/null' _ "$PROVISION" "$d" "$1" "$2"
+  rm -rf "$d"
+}
+
+@test "step_summary fails the credentials check when a password cannot be decrypted" {
+  run summary_creds 'ENV[MQTT_WEB_PASSWORD]=' 'systemd-creds() { return 1; }'
+  [[ "$output" == *"creds FAIL"* ]]
+  run summary_creds 'ENV[MQTT_CORE_PASSWORD]=' 'systemd-creds() { return 1; }'
+  [[ "$output" == *"creds FAIL"* ]]
+}
+
+@test "step_summary passes the credentials check when passwords come from provision.env or decrypt" {
+  run summary_creds ':' 'systemd-creds() { return 1; }'
+  [[ "$output" == *"creds OK"* ]]
+  run summary_creds 'ENV[MQTT_CORE_PASSWORD]=; ENV[MQTT_WEB_PASSWORD]=' 'systemd-creds() { echo decrypted-pw; }'
+  [[ "$output" == *"creds OK"* ]]
 }
 
 @test "log2ram_size_ok tolerates spaces around findmnt's value (' 128M')" {
