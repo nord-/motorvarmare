@@ -83,7 +83,7 @@ After the run:
 2. `git pull`, then `sudo /opt/motorvarmare/provision/provision.sh`.
 3. In admin, check that the MyWeblog system row shows a successful fetch.
 4. In admin, link each plug to its aircraft.
-5. Check each plug's firmware and that `Sys.GetConfig` shows `location.tz: Europe/Stockholm`. SE-KMD's plug rejected that value on 2026-12-03 ("Unknown timezone"), probably because of older firmware. The jobs are written in Swedish local time, so a plug in another time zone heats at the wrong hour; update its firmware and rename the plug in admin to a temporary name and back to apply the setting again.
+5. Check that `Sys.GetConfig` shows `location.tz: Europe/Stockholm` on each plug. The jobs are written in Swedish local time, so a plug in another time zone heats at the wrong hour.
 
 Development smoke test for slice 3: `docker compose up -d mosquitto sim myweblog-fake myweblog core web`. Bookings are changed by editing `dev/myweblog-fake.json`; the fake MyWeblog reads that file on every request.
 
@@ -127,6 +127,18 @@ The plug should show `<prefix>/online true`. When `core` has switched on `status
 If the plug is already adopted in the app, `core` publishes its own RPC calls with `src: "motorvarmare-core"`; they are also visible in `mosquitto_sub -t '#' -v`.
 
 **Scheduling (slice 2), tested 2026-12-01 against an Outdoor Plug S Gen3 (`S3PL-20112EU`, firmware 2.2.0):** the plug has one timer. `toggle_after` replaces the `auto_off` timer and is not capped by it (`auto_off_delay` 60 and `toggle_after` 120 stayed on for 120 s), so `core` caps every `toggle_after` at `PLUG_AUTO_OFF_SECONDS`. A plug holds at most 20 schedule jobs. `core` only creates and deletes jobs whose `timespec` has a year field and leaves the plug's own jobs alone.
+
+## Network bench test (done 2026-12-06)
+
+Installation order steps 2–4 in `docs/overlamning.md` were run at home, with an IoT network standing in for the MR200 (the Pi is on that network):
+
+- **CPE210:** operation mode AP Client Router (WISP), WAN client towards the upstream WiFi (DHCP), LAN `192.168.0.254`, DHCP pool `192.168.0.100–199`. A computer behind it reached the Pi on port 1883.
+- **EAP110-Outdoor:** AP with the SSID `FlygklubbenHangar` (2.4 GHz, WPA2-PSK, client isolation off), DHCP reservation outside the pool in the CPE (`192.168.0.222`). It comes back with the reserved address after a reboot.
+- **Wiring:** the two passive PoE injectors are connected LAN to LAN, with no switch. The CPE's gateway has no free port in that chain, so the CPE's web interface is reached over the EAP's WiFi (`http://192.168.0.254`). Configure the EAP on its own first, before connecting the two.
+- **Plugs:** all four are on `FlygklubbenHangar`, have reservations outside the pool, and show `has contact` in `core`. The plugs' web interfaces are reachable only from a device on `FlygklubbenHangar`, because the CPE does NAT.
+- **Subnets:** the CPE's LAN must not use the same subnet as the router upstream of it, or traffic to the Pi goes out on the wrong side. Read the MR200's LAN address (`http://tplinkmodem.net`) before connecting the CPE; if it is `192.168.0.x`, move the CPE's LAN to another subnet and redo the reservations.
+
+What remains at the club, in this order: point the CPE's WAN client at `TP-Link_07AF` and aim it at the clubhouse window; give the Pi its static IP (next section); point the plugs' MQTT server at it; mount the hardware; then the Funnel, ACL and Google Sites checks in the hardware checklist.
 
 ## Finding the router's DHCP pool (before static IP)
 
