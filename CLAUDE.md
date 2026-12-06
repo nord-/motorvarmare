@@ -44,5 +44,5 @@ The application is built in three slices (#1 web service with plug status and ma
 
 - The repo is **public** (github.com/nord-/motorvarmare). WiFi passwords, MQTT logins, Tailscale keys, MyWeblog keys and password hashes must never be committed, except the fake development credentials under `dev/`. They must live in local files that `.gitignore` excludes.
 - Everything in the repository is in English: code, comments, logs, UI and documentation. Conversation with Rickard may be in Swedish.
-- Commit messages are semantic commits in English: `<type>(<scope>): <subject>`, where type is one of feat, fix, docs, style, refactor, test, chore, perf, build, ci. The last line is `Refs #<issue>`. Never add AI attribution.
+- Commit messages are semantic commits in English: `<type>(<scope>): <subject>`, where type is one of feat, fix, docs, style, refactor, test, chore, perf, build, ci. The last line is `Closes #<issue>` when the change completes the issue, otherwise `Refs #<issue>` (`Refs` only links; it does not close the issue). Never add AI attribution.
 - Line endings are **LF** throughout the repo (`* text=auto eol=lf`), a deliberate exception to the global CRLF rule: everything in the repo is run or read on the Pi (Linux), where CRLF breaks scripts and puts `\r` in values. Write new files with LF and do not add CRLF rules.
