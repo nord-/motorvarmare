@@ -23,7 +23,7 @@ Prerequisite: the card is flashed with Raspberry Pi Imager (Raspberry Pi OS Lite
    install -m 600 provision.env.example provision.env
    openssl rand -hex 24   # run once per password and paste in
    ```
-   Keys in `provision.env` (all are required; the script aborts if any is missing):
+   Keys in `provision.env`. An empty value means "keep what is already provisioned"; a value creates or changes the secret. On a new Pi every key needs a value, and the script aborts listing the keys that are empty although nothing is provisioned from them yet:
    - `MQTT_SHELLY_PASSWORD`, `MQTT_CORE_PASSWORD`, `MQTT_WEB_PASSWORD`: MQTT passwords for the plugs and the `core` and `web` services. Generated with `openssl rand -hex 24`. They must exist in plain text, because Mosquitto's password file is built from them.
    - `WIDGET_PASSWORD_HASH`, `ADMIN_PASSWORD_HASH`: argon2 hashes of the widget password (shared with the members) and the admin password. See the next paragraph.
    - `WEB_SESSION_SECRET`: key for the session cookies, `openssl rand -hex 24`.
@@ -41,7 +41,7 @@ Prerequisite: the card is flashed with Raspberry Pi Imager (Raspberry Pi OS Lite
    - Paste the hash into `provision.env`. `$` in the hashes needs no quotes, because `load_env` reads the values literally.
    - Keep the plain-text passwords only in the password manager.
 
-   Keep the contents of `provision.env` in a password manager – without it, all plugs must be reconfigured if the card dies.
+   Keep the contents of `provision.env` in a password manager – without it, all plugs must be reconfigured if the card dies. After a successful run, blank the values (`KEY=`): the script has put the passwords in Mosquitto (hashed) and in `/etc/credstore.encrypted/`, and it warns about every value that is left. The file then stays as a template, and later you only set the key that is new or should change.
 5. `sudo /opt/motorvarmare/provision/provision.sh`. The first run waits at the Tailscale login: open the link that is printed and log in, and the script continues. The summary shows FAIL for log2ram until the Pi has been rebooted (step 7), and FAIL for Funnel until step 6 is done.
 6. In the Tailscale admin console:
    - Disable the key expiry ("Disable key expiry") for the node, otherwise remote access is lost after 180 days.
@@ -79,7 +79,7 @@ After the run:
 
 **Slice 3 deploy step:** in this order:
 
-1. Add `MYWEBLOG_CLIENT_ID`, `MYWEBLOG_API_KEY` and `MQTT_MYWEBLOG_PASSWORD` (`openssl rand -hex 24`) to `/opt/motorvarmare/provision/provision.env` **before** pulling the new code. `provision.sh` refuses to run without them.
+1. Set `MYWEBLOG_CLIENT_ID`, `MYWEBLOG_API_KEY` and `MQTT_MYWEBLOG_PASSWORD` (`openssl rand -hex 24`) in `/opt/motorvarmare/provision/provision.env` **before** running the script (add the lines if the file lacks them). `provision.sh` refuses to run while they are empty and nothing is provisioned from them. Blank them again afterwards.
 2. `git pull`, then `sudo /opt/motorvarmare/provision/provision.sh`.
 3. In admin, check that the MyWeblog system row shows a successful fetch.
 4. In admin, link each plug to its aircraft.
@@ -93,7 +93,7 @@ Development smoke test for slice 3: `docker compose up -d mosquitto sim myweblog
 
 - **Encrypted secrets** (systemd credentials) are in `/etc/credstore.encrypted/` (root, 700, files mode 600), one file per secret: `motorvarmare-core.mqtt-password`, `motorvarmare-web.mqtt-password`, `motorvarmare-web.widget-password-hash`, `motorvarmare-web.admin-password-hash`, `motorvarmare-web.session-secret`, `motorvarmare-myweblog.mqtt-password` and `motorvarmare-myweblog.api-key`. The services get them as files in `$CREDENTIALS_DIRECTORY`; they are not visible in the process environment.
 - The encryption uses the host key (`systemd-creds setup`). The Pi 4 has no TPM, so this does not protect against someone who has the whole SD card. A copy of `/etc` without the host key cannot be decrypted.
-- Provisioning re-encrypts a secret only when the file is missing or the value in `provision.env` has changed (a sha256 per value is stored in `/var/lib/motorvarmare-provision/`), and then restarts the service. Change a password by editing `provision.env` and running the script.
+- Provisioning re-encrypts a secret only when the file is missing or the value in `provision.env` has changed (a sha256 per value is stored in `/var/lib/motorvarmare-provision/`), and then restarts the service. An empty value is skipped. Change a password by setting it in `provision.env`, running the script and blanking it again. Mosquitto's password file is updated per account in the same way (one fingerprint per account); the accounts without a value keep their hash.
 - If `ADMIN_PASSWORD_HASH` is changed, all admin sessions become invalid.
 - **Non-secret configuration:** `/etc/motorvarmare/core.env` and `/etc/motorvarmare/web.env` (including `MQTT_HOST` and `WEB_PUBLIC_URL`), and `/etc/motorvarmare/myweblog.env` (`MQTT_HOST`, `MQTT_USER` and `MYWEBLOG_CLIENT_ID`). The plug configuration (`config.json`) is in `/var/lib/motorvarmare/` and is written by `core`. Thresholds in `config.json` are changed over SSH: stop `core`, edit the file with `sudo` (the directory is owned by `motorvarmare-core`, mode 0700) and start `core`, otherwise `core` may overwrite the change.
 
