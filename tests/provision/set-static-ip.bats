@@ -63,38 +63,77 @@ parse() {
   [ "$status" -ne 0 ]
 }
 
-# Runs code in set-static-ip.sh against a temporary netplan directory and a stubbed netplan.
-npdo() {
-  mkdir -p "$BATS_TEST_TMPDIR/np" "$BATS_TEST_TMPDIR/bin"
-  printf '#!/bin/sh\nexit 0\n' > "$BATS_TEST_TMPDIR/bin/netplan"
-  chmod +x "$BATS_TEST_TMPDIR/bin/netplan"
-  run env PATH="$BATS_TEST_TMPDIR/bin:$PATH" NETPLAN_DIR="$BATS_TEST_TMPDIR/np" \
-    bash -c 'source "$1"; shift; eval "$1"' _ "$SCRIPT" "$1"
+# run_with_stubs CODE [STDIN]: runs CODE in set-static-ip.sh with nmcli, ip, systemctl and
+# systemd-run stubbed. Every stub call is appended to $LOG. ACTIVE is the profile running eth0,
+# METHOD the profile's ipv4.method and ADDR the address on eth0.
+run_with_stubs() {
+  local bin="$BATS_TEST_TMPDIR/bin"
+  LOG="$BATS_TEST_TMPDIR/calls.log"
+  mkdir -p "$bin"
+  : > "$LOG"
+  for cmd in systemctl systemd-run; do
+    printf '#!/bin/sh\necho "%s $*" >> "$LOG"\n' "$cmd" > "$bin/$cmd"
+  done
+  cat > "$bin/nmcli" <<'STUB'
+#!/bin/sh
+case "$*" in
+  "-g GENERAL.CONNECTION device show eth0") echo "$ACTIVE" ;;
+  "-g ipv4.method connection show netplan-eth0") echo "$METHOD" ;;
+  *) echo "nmcli $*" >> "$LOG" ;;
+esac
+STUB
+  printf '#!/bin/sh\necho "2: eth0    inet $ADDR brd 192.168.1.255 scope global eth0"\n' > "$bin/ip"
+  chmod +x "$bin"/*
+  run env PATH="$bin:$PATH" LOG="$LOG" ACTIVE="${ACTIVE-netplan-eth0}" METHOD="${METHOD-auto}" \
+    ADDR="${ADDR-192.168.1.109/24}" CONFIRM_SECONDS=1 \
+    bash -c 'source "$1"; require_root() { :; }; eval "$2" < "$3"' _ "$SCRIPT" "$1" "${2:-/dev/null}"
 }
 
-@test "stash_stable moves the stable file aside" {
-  NP="$BATS_TEST_TMPDIR/np"; mkdir -p "$NP"
-  echo A > "$NP/90-motorvarmare-static.yaml"
-  npdo "stash_stable '$BATS_TEST_TMPDIR/bak'"
+set_cmd='parse_args 192.168.1.50/24 192.168.1.1; set_static'
+
+@test "set arms the rollback before changing the profile, and ENTER keeps the change" {
+  printf '\n' > "$BATS_TEST_TMPDIR/enter"
+  ADDR=192.168.1.50/24 run_with_stubs "$set_cmd" "$BATS_TEST_TMPDIR/enter"
   [ "$status" -eq 0 ]
-  [ ! -e "$NP/90-motorvarmare-static.yaml" ]
-  [ "$(cat "$BATS_TEST_TMPDIR/bak")" = "A" ]
+  [ "$(sed -n 2p "$LOG")" = "systemd-run --quiet --unit=motorvarmare-ip-rollback --on-active=300 $(readlink -f "$SCRIPT") --remove" ]
+  [ "$(sed -n 3p "$LOG")" = "nmcli connection modify netplan-eth0 ipv4.method manual ipv4.addresses 192.168.1.50/24 ipv4.gateway 192.168.1.1 ipv4.dns 192.168.1.1 ipv4.routes " ]
+  [ "$(sed -n 4p "$LOG")" = "nmcli connection up netplan-eth0 ifname eth0" ]
+  [ "$(sed -n 5p "$LOG")" = "systemctl stop motorvarmare-ip-rollback.timer" ]
+  ! grep -q "ipv4.method auto" "$LOG"
 }
 
-@test "rollback restores the previous stable config and removes candidates" {
-  NP="$BATS_TEST_TMPDIR/np"; mkdir -p "$NP"
-  echo A > "$BATS_TEST_TMPDIR/bak"
-  echo B > "$NP/90-motorvarmare-static.20261129.yaml"
-  npdo "rollback '$BATS_TEST_TMPDIR/bak'"
-  [ "$status" -eq 0 ]
-  [ "$(cat "$NP/90-motorvarmare-static.yaml")" = "A" ]
-  [ ! -e "$NP/90-motorvarmare-static.20261129.yaml" ]
+@test "set without confirmation goes back to DHCP" {
+  ADDR=192.168.1.50/24 run_with_stubs "$set_cmd"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"rolled back"* ]]
+  grep -q "nmcli connection modify netplan-eth0 ipv4.method auto" "$LOG"
 }
 
-@test "rollback without a previous config leaves no files behind" {
-  NP="$BATS_TEST_TMPDIR/np"; mkdir -p "$NP"
-  echo B > "$NP/90-motorvarmare-static.20261129.yaml"
-  npdo "rollback '$BATS_TEST_TMPDIR/does-not-exist'"
+@test "set rolls back when the address did not appear, even if confirmed" {
+  printf '\n' > "$BATS_TEST_TMPDIR/enter"
+  run_with_stubs "$set_cmd" "$BATS_TEST_TMPDIR/enter"
+  [ "$status" -ne 0 ]
+  grep -q "ipv4.method auto" "$LOG"
+}
+
+@test "set refuses when eth0 is not run by the netplan profile" {
+  ACTIVE=eth0 run_with_stubs "$set_cmd"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Reboot the Pi"* ]]
+  [ ! -s "$LOG" ]
+}
+
+@test "set does nothing when the address is already in place" {
+  METHOD=manual ADDR=192.168.1.50/24 run_with_stubs "$set_cmd"
   [ "$status" -eq 0 ]
-  [ -z "$(ls "$NP")" ]
+  [[ "$output" == *"nothing to do"* ]]
+  [ ! -s "$LOG" ]
+}
+
+@test "remove stops the rollback timer and switches the profile to DHCP" {
+  run_with_stubs 'remove_static'
+  [ "$status" -eq 0 ]
+  [ "$(sed -n 1p "$LOG")" = "systemctl stop motorvarmare-ip-rollback.timer" ]
+  [ "$(sed -n 2p "$LOG")" = "nmcli connection modify netplan-eth0 ipv4.method auto ipv4.addresses  ipv4.gateway  ipv4.dns  ipv4.routes " ]
+  [ "$(sed -n 3p "$LOG")" = "nmcli connection up netplan-eth0 ifname eth0" ]
 }
