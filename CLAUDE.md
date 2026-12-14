@@ -12,9 +12,9 @@ The app is written in **Python** (decided; the handover lists the language as an
 
 Deploying new code to the Pi: see "Deploying new code" in `docs/provisionering.md`.
 
-Status: provisioning of the Pi is done and has been run on real hardware (`provision/`, checklist in `docs/provisionering.md`). Remaining there: the first trial of `set-static-ip.sh` on site at the club (unverified against real netplan/NetworkManager).
+Status: provisioning of the Pi is done and has been run on real hardware (`provision/`, checklist in `docs/provisionering.md`). The Pi has the static IP `192.168.1.50` at the club, set with `set-static-ip.sh` through NetworkManager (2026-12-12).
 
-The application is built in three slices (#1 web service with plug status and manual control, #2 schedule, #3 MyWeblog). Slice 1 is deployed on the Pi and verified against a real plug (2026-11-30). Slices 2 (scheduled control) and 3 (MyWeblog) are built and verified in Rickard's home environment (2026-12-06). The network chain CPE210 (WISP) → EAP110 → plugs → Pi was bench-tested at home the same day, see "Network bench test" in `docs/provisionering.md`. Remaining is the work on site at the club: the CPE's WAN client towards `TP-Link_07AF`, the Pi's static IP and repointing the plugs' MQTT server, mounting, point 4 of the hardware checklist (embedding in Google Sites), and the ACL test 1b on the real Pi (needs sudo, see `tests/fixtures/shelly/README.md`).
+The application is built in three slices (#1 web service with plug status and manual control, #2 schedule, #3 MyWeblog). Slice 1 is deployed on the Pi and verified against a real plug (2026-11-30). Slices 2 (scheduled control) and 3 (MyWeblog) are built and verified in Rickard's home environment (2026-12-06). The network chain CPE210 (WISP) → EAP110 → plugs → Pi was bench-tested at home the same day, see "Network bench test" in `docs/provisionering.md`. The installation at the club was done on 2026-12-12 (three plugs in operation, one spare), see "Installation at the club" in `docs/provisionering.md`. Remaining: point 4 of the hardware checklist (embedding in Google Sites).
 
 ## Build and test
 

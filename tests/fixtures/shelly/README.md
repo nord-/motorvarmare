@@ -48,7 +48,7 @@ The repo is public. The following is replaced in all files:
 - **Reply to `Switch.Set`:** `{"was_on": <bool>}` in `result`. An invalid id gives `{"error":{"code":-105,"message":"Argument 'id', value 5 not found!"}}`.
 - **Field names and types:** `timer_started_at` and `timer_duration` are floats in `switch:0` (e.g. `1795986552.39` and `28800.00`), and `timer_type` is `"auto_off"`. The fields are missing in `status/switch:0` when the plug is off (`on_off.tsv`), but in `NotifyStatus` on `events/rpc` they come as `null` when the plug is switched off (`on_off_events_only.tsv`). `sys.unixtime` is an integer. `NotifyStatus.params.ts` is a float.
 - **`status_ntf`:** must be on for `<prefix>/status/switch:0` to be published. With it off, only deltas arrive on `events/rpc`. The plug in the recording had it off and it was switched on here, which the checklist in `docs/provisionering.md` already requires.
-- **ACL trial (1b):** _not done yet_ (requires `sudo` on the Pi, see below).
+- **ACL trial (1b):** done on the Pi at the club (2026-12-12).
 
 ## ACL trial against the real plug (1b)
 

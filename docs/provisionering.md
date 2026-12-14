@@ -50,7 +50,7 @@ Prerequisite: the card is flashed with Raspberry Pi Imager (Raspberry Pi OS Lite
 7. Reboot (log2ram is activated on reboot) and run `sudo /opt/motorvarmare/provision/provision.sh` again.
 8. Add your public SSH key to `~mv/.ssh/authorized_keys`, log in once with the key and run the script again – that turns off password login. The script hardens only if every line in `authorized_keys` is a valid key and the journal shows a key login as `mv`; otherwise it prints a warning and leaves password login on.
 9. Configure the Shelly plugs (section below) and verify with `mosquitto_sub`.
-10. On site at the club, logged in via the Tailscale address (100.x – it survives the address change on the LAN): `sudo /opt/motorvarmare/provision/set-static-ip.sh <ip/prefix> <gateway> [dns]` and point the plugs at the new address. Bring a micro-HDMI cable and a keyboard as a fallback – Windows cannot read the card's ext4 partition, so a faulty network configuration cannot be fixed from the Windows computer.
+10. On site at the club, logged in via the Tailscale address (100.x – it survives the address change on the LAN): `sudo /opt/motorvarmare/provision/set-static-ip.sh <ip/prefix> <gateway> [dns]` and point the plugs at the new address (see "Setting the static IP"). Bring a micro-HDMI cable and a keyboard as a fallback – Windows cannot read the card's ext4 partition, so a faulty network configuration cannot be fixed from the Windows computer.
 11. When everything works: save an image of the card to the spare card. The image contains the secrets and the Tailscale identity – store the spare card securely and **never** start both cards at the same time (node conflict in Tailscale).
 
 ## Deploying new code
@@ -138,26 +138,33 @@ Installation order steps 2–4 in `docs/overlamning.md` were run at home, with a
 - **Plugs:** all four are on `FlygklubbenHangar`, have reservations outside the pool, and show `has contact` in `core`. The plugs' web interfaces are reachable only from a device on `FlygklubbenHangar`, because the CPE does NAT.
 - **Subnets:** the CPE's LAN must not use the same subnet as the router upstream of it, or traffic to the Pi goes out on the wrong side. Read the MR200's LAN address (`http://tplinkmodem.net`) before connecting the CPE; if it is `192.168.0.x`, move the CPE's LAN to another subnet and redo the reservations.
 
-What remains at the club, in this order: point the CPE's WAN client at `TP-Link_07AF` and aim it at the clubhouse window; give the Pi its static IP (next section); point the plugs' MQTT server at it; mount the hardware; then the Funnel, ACL and Google Sites checks in the hardware checklist.
+The installation at the club was done on 2026-12-12, see "Installation at the club" below.
 
 ## Finding the router's DHCP pool (before static IP)
 
 The static address must be **outside** the router's DHCP pool. In the MR200's web interface: **Advanced → Network → DHCP Server**. The pool is shown as a start and end address. Pick an address outside the range, in the same subnet as the gateway.
 
-## Deployment at the club (first test of static IP)
+Without the router's password, look at which addresses the devices on the network have (`ip neigh show dev eth0` on the Pi) and check that the candidate does not answer `ping`.
 
-Static IP has not been tried at home; the first test happens on site, where the Pi sits on `eth0`. Prepare and bring:
+## Installation at the club (done 2026-12-12)
 
-- a micro-HDMI cable and a keyboard as a fallback. Windows cannot read the card's ext4 partition, so a faulty network configuration cannot be fixed from there.
-- the address you intend to use, outside the router's DHCP pool (see the section above).
+- **Network:** the MR200 is `192.168.1.1/24`. The CPE210's WAN client is connected to `TP-Link_07AF` and has a `192.168.1.x` address by DHCP; its LAN (`192.168.0.x`) is unchanged from the bench test, so the subnets do not collide.
+- **The Pi:** static `192.168.1.50/24`, gateway and DNS `192.168.1.1`. The router's password is unknown, so the DHCP pool was not read. The devices on the network had `.107`–`.114`, which matches TP-Link's default pool `192.168.1.100–199`, and `.50` did not answer `ping`. Ask the club for the router's password and check the pool when possible.
+- **Plugs:** three plugs are in operation and connect to `192.168.1.50:1883`; Mosquitto sees them all coming from the CPE's WAN address, because the CPE does NAT. The fourth plug is a spare.
+- Mounting, the Funnel checks (points 5–6 of the hardware checklist) and the ACL trial 1b are done. Embedding in Google Sites (point 4) remains.
 
-On site:
+### Setting the static IP
 
-1. Log in over the Tailscale address (100.x), which survives the address change on the LAN.
-2. Run `sudo /opt/motorvarmare/provision/set-static-ip.sh <ip/prefix> <gateway> [dns]` and confirm with ENTER within 5 minutes. Without confirmation the change is reverted automatically.
-3. Check with `ip -4 addr show eth0`, reboot the Pi and verify that it answers on the new address and via Tailscale.
-4. Point the plugs at the new address (MQTT server `<ip>:1883`).
-5. If something fails: `sudo /opt/motorvarmare/provision/set-static-ip.sh --remove` goes back to DHCP.
+On Raspberry Pi OS, NetworkManager runs `eth0` with the profile `netplan-eth0` and stores it as `/etc/netplan/90-NM-<uuid>.yaml`. `set-static-ip.sh` therefore changes the profile with `nmcli`, which persists through a reboot. The first version of the script added its own netplan file and ran `netplan try`; on the Pi that merged the address into NetworkManager's file but never activated it, because NetworkManager kept the DHCP address under a generated in-memory profile after its restart, and the script then rolled back.
+
+Bring a micro-HDMI cable and a keyboard as a fallback. Windows cannot read the card's ext4 partition, so a faulty network configuration cannot be fixed from there.
+
+1. Log in over the Tailscale address (`ssh mv@motorflygklubb-mv`), which survives the address change on the LAN.
+2. Run `sudo /opt/motorvarmare/provision/set-static-ip.sh <ip/prefix> <gateway> [dns]`. The script first schedules a rollback to DHCP in 5 minutes (`motorvarmare-ip-rollback.timer`), then switches the address. Press ENTER within 4 minutes to keep it. If the SSH session is lost, log in again via Tailscale and run `sudo systemctl stop motorvarmare-ip-rollback.timer`.
+3. If the script says that `eth0` is not run by `netplan-eth0` (`nmcli device` shows `connected (externally)`), reboot the Pi and run it again.
+4. Check with `ip -4 addr show eth0`, reboot the Pi and verify that it answers on the new address and via Tailscale.
+5. Point the plugs at the new address (MQTT server `<ip>:1883`).
+6. `sudo /opt/motorvarmare/provision/set-static-ip.sh --remove` goes back to DHCP.
 
 ## Hardware verification of slice 1
 
